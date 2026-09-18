@@ -3,6 +3,7 @@
 
 # Compiled output
 build/
+/cpp/main
 *.o
 *.dSYM/
 

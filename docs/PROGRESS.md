@@ -1,0 +1,135 @@
+# Progress
+
+## Current milestone — 2026-09-18
+
+The user explicitly asked for a larger implementation and to commit/push today's work. Built the reusable C++ monitoring core with timestamped multi-sensor replay, duration alerts, configurable ranges, sensor-health handling, and CSV event history. The original distance-only lesson remains available with unchanged replay output.
+
+Current commands: `make`, `make test`, `make replay`, and `make long-range`. The old single-source compiler command in historical entries below no longer builds the complete project. See README.md for the updated manual compiler command.
+
+Completed:
+
+- Extracted validation and the original detector into detector.h/.cpp; moved tests out of main.cpp.
+- Added Monitor with independent state per sensor, a shared session clock, numeric validity, health, zone certainty, and structured events. New-mode process() accepts a reading by value and returns events; validity is recorded in events rather than written back into the caller's object. The legacy detector retains its mutable reference interface.
+- Duration detection requires a later inside sample at or beyond the duration threshold, with no excessive inter-sample gap. Invalid data and gaps reset pending streaks but retain active alerts. Only a valid outside reading clears an alert.
+- Added strict timestamped replay, explicit TICK records, configuration validation, recoverable row errors with line numbers, and CSV history that refuses an existing output file.
+- Added default and synthetic long-range scenarios. The latter uses a 6 km zone and a 10 km numeric acceptance limit, strictly as simulation assumptions.
+- Added Makefile and updated the pre-existing VS Code build task to compile the complete project into build/. Added an exact ignore rule for cpp/main. No existing generated files were deleted.
+- Updated README with architecture, commands, clock semantics, event schema, behavior, and limitations. Git delivery to origin/main is authorized by the user; stage source/docs/config/tests only, never generated output.
+
+Checks completed:
+
+- `make test`: warning-enabled C++17 build without diagnostics, all legacy and new C++ checks, and all five Python standard-library CLI integration tests passed.
+- Original nine-reading replay compared byte-for-byte against the pre-refactor baseline: identical output.
+- Both `make replay` and `make long-range` succeeded with zero rejected records and expected alert/error/missing/recovery transitions.
+- AddressSanitizer and UndefinedBehaviorSanitizer build: all C++ and CLI checks passed without reported issues.
+- `git diff --check` passed. Fetched origin/main before implementation; no upstream commits required merging at that point.
+
+Exact next lesson: run `make long-range` together and follow north through CHECKING → ALERT_STARTED → SENSOR_ERROR → SENSOR_RECOVERED → SENSOR_MISSING → ALERT_CLEARED. Explain why validity, health, zone certainty, and alert state are separate. Then design registered sensors with per-sensor configuration and health tracking before their first reading; do not jump directly to hardware or a dashboard.
+
+## Initial verification on 2026-09-18
+
+- Read cpp/main.cpp, README.md, .gitignore, data/proximity_test.txt, and .vscode/tasks.json. No existing AGENTS.md was found in the repository or ancestor directories.
+- Built with `clang++ -std=c++17 -Wall -Wextra cpp/main.cpp -o build/sentry`; succeeded without diagnostics.
+- `./build/sentry --test` succeeded: `All monitor checks passed.` Assertions were enabled.
+- Replay succeeded with the existing nine readings: outside, checking 1/3, outside, checking 1/3, checking 2/3, alert started, remains inside, sensor error, alert cleared.
+- Source accepts distances from 0.02 through 4.0 inclusive; below 1.0 is nearby. Three consecutive valid nearby readings trigger an alert; the count saturates at three. Invalid range readings reset the count and preserve the alert. Valid outside readings clear it.
+- Git main HEAD is `43559fb` (Add distance monitor replay and automated checks), matching the cached origin/main. No network fetch was performed, so current remote state is unverified. Application source was already committed and was not edited this session.
+
+## Existing generated files and local work
+
+- .vscode/tasks.json is untracked. Its active-file build writes beside the source, explaining cpp/main and cpp/main.dSYM.
+- cpp/main is an untracked Mach-O arm64 executable and is not ignored. Keep it out of commits; a targeted ignore rule or task adjustment remains outstanding.
+- cpp/main.dSYM exists with debug symbols and is ignored by `*.dSYM/`. build/ is ignored. No files were deleted or existing user files modified.
+- Added AGENTS.md and this progress document. No commit or push was made.
+
+## Limitations
+
+- No hardware integration or demonstrated long-range performance. Timestamped mode uses explicit session time; there is no live scheduling adapter. EOF does not advance time. Sensor health checks require calls to advanceTime or incoming readings.
+- One configuration applies to all sensors in a run. Only sensors that have reported are known. State storage grows with sensor IDs. The API is single-threaded; future adapters must serialize access.
+- Numeric validation cannot establish measurement accuracy. Continuity between sufficiently close observations is assumed. Tests do not establish field reliability or detection probability.
+- Legacy input intentionally still stops at nonnumeric input; timestamped replay reports bad rows, continues, and returns a nonzero status. Unparseable rows are diagnostics, not structured measurement events.
+- Local CSV event history is implemented; durable storage, live networking, camera vision, multiple-object tracking, sensor fusion, and the dashboard remain future work. Larger sensor-range settings do not create physical sensing capability.
+
+## Structured-reading definitions completed
+
+The user explicitly requested that the assistant write this change. Added ReadingValidity and SensorReading in cpp/main.cpp after the using declarations and before processReading, with a comment documenting the timestamp clock. This authorization applied to this requested step; continue tutoring incrementally.
+
+Rebuilt using the documented C++17 command with -Wall -Wextra: succeeded without diagnostics. Existing automated checks passed, and all nine replay readings produced the expected statuses. The new types are not used by the detector yet. No commit or push was made. The added definitions are:
+
+```cpp
+enum class ReadingValidity {
+    Unknown,
+    Valid,
+    OutOfRange
+};
+
+struct SensorReading {
+    string sensorId;
+    long long timestampMs = 0;
+    double distanceMeters = 0.0;
+    ReadingValidity validity = ReadingValidity::Unknown;
+};
+```
+
+Timestamp contract: integer milliseconds since the start of a simulation/replay session, from one shared nondecreasing session clock; zero is the session start, not Unix time. Replay will supply explicit timestamps. A future live adapter should use a monotonic clock mapped to the session origin. No elapsed-time logic is introduced yet.
+
+Unknown means validation has not occurred; Valid means a finite distance within the simulation range; OutOfRange means a finite distance outside it. The later validation step adds NonFinite for NaN and infinity. Type declarations alone perform no validation. Malformed input handling remains future work. Sensor validity is distinct from whether an object is nearby.
+
+## Example reading completed
+
+At the user's explicit request, added one example SensorReading in main after the startup message. It sets sensorId to front, timestampMs to 500, and distanceMeters to 0.8 using dot member access, then prints those fields. Validity retains its default Unknown value. The timestamp is a fixed simulated example, not measured elapsed time. The example is not fed to the detector.
+
+Verification: rebuilt with the documented C++17 warning flags without diagnostics; existing tests passed; replay printed `Example reading: sensor front, time 500 ms, distance 0.8 meters` followed by all nine expected detection statuses. No commit or push was made.
+
+The user confirmed the example step is done. Reinspection confirmed the saved example. No application changes or repeat tests were performed on this follow-up.
+
+## Distance validation completed
+
+The user requested "add all" for the proposed validation step. Added <cmath>, NonFinite, and validateDistance(double), which rejects non-finite values before checking the inclusive 0.02–4.0 meter range. The example now assigns the returned status and prints `Example distance is valid`.
+
+Added focused assertions to runTests for both accepted endpoints, a typical valid measurement, values below/above the range, 129, NaN, and positive/negative infinity. <limits> supplies the special values for these tests.
+
+Verification: C++17 build with -Wall -Wextra succeeded without diagnostics. All new validation assertions and existing detection assertions passed. Replay displayed the validity confirmation and all nine expected detection statuses. No commit or push was made.
+
+## Shared validation completed
+
+Completed the validator integration when the user asked to continue following the assistant-applied validation step. processReading now uses `validateDistance(distanceMeters) != ReadingValidity::Valid` and no longer duplicates sensor range limits. NaN now reports sensor error and preserves an active alert instead of falling through to the outside-zone path.
+
+Added a small array of invalid distances and a range-based for loop in runTests. Each case (below minimum, above maximum, NaN, positive/negative infinity) checks interruption of a pending streak, a fresh streak after recovery, preservation of an active alert, and clearing on a later valid outside reading. These calls test detector behavior directly, independently of stream parsing.
+
+Verification: warning-enabled C++17 build succeeded without diagnostics; all assertions passed; replay retained its nine expected detection statuses. `git diff --check` passed. No commit or push was made.
+
+## Structured detector input completed
+
+At the user's request to add the next step, changed processReading to accept `SensorReading& reading`. It recomputes and stores validity on each call, then uses reading.distanceMeters for proximity detection. The reference is mutable because the function updates the caller's validity field; const would forbid that update. Previously stored validity is never trusted after the distance changes.
+
+Replaced the standalone startup example with actual structured input: sensor front, timestamps starting at zero and advancing 100 ms for each parsed numeric sample, including out-of-range samples. Both keyboard input and distance-only replay use this deterministic simulated clock. It is an assumed sampling interval, not wall-clock time, and the output labels it as simulated. Detection still uses three consecutive readings. This is a single-sensor stream; per-sensor detector state is future work.
+
+Migrated existing detector assertions to pass a SensorReading and added checks for validity updates, recovery to Valid after bad data, and preservation of sensor ID, timestamp, and measured distance. Warning-enabled C++17 build passed without diagnostics; all assertions passed; the nine replay readings retained expected statuses and displayed timestamps 0 through 800 ms. No commit or push was made.
+
+## Exact next step
+
+The shared reading header extraction is now complete (see below). Next, teach function declarations versus definitions and move validateDistance/processReading into a detector header/source pair, updating the build command to compile both source files. Explicit timestamp replay and duration detection follow later. Timestamp/ID validation, per-sensor state, and generated-file ignore/task cleanup remain outstanding.
+
+## Long-term direction: Anduril-inspired monitoring
+
+The user explored 200 m, kilometer-scale sensing, then requested a 50 km system and said to do the same as Anduril. Preserve the incremental tutoring approach and existing repository. Interpret this as an architectural direction for sensing, tracking, and monitoring, not evidence that current hardware or software can achieve those ranges. One tower versus a sensor network, radius versus boundary length, terrain, budget, and target-specific detection requirements remain unresolved.
+
+Public reference: [Anduril Lattice development principles](https://developer.anduril.com/guides/concepts/principles) describes local processing, tolerance of intermittent connectivity, and shared data models. This informs our design; no Anduril SDK integration or hardware purchase is selected.
+
+Proposed phases (future work, not implemented):
+
+1. Reusable C++ sensing core: shared reading type, validation, and detector modules. Keep current behavior and assertions while separating files.
+2. Time and sensor health: explicit timestamp replay, documented clock rules, duration detection, missing-data states, configuration, and structured events.
+3. Multiple simulated sensors and objects: per-sensor state, positions/directions, noisy observations, track IDs and movement estimation. A distance alone cannot establish map position or associate multiple objects.
+4. Python camera processing and sensor fusion: combine observations that plausibly belong to the same object, retaining timestamps, uncertainty, and source IDs.
+5. Event history and dashboard: show tracks, sensor health, coverage gaps, and stale data. Stations should continue local recording when the network is unavailable.
+6. Hardware adapters and measured field trials: establish target-specific detection performance, false alarms, latency, and coverage. Larger simulated coverage is not a hardware range claim.
+
+Immediate lesson: create cpp/sensor_reading.h containing ReadingValidity and SensorReading, use std::string within the header, add an include guard, include the header from main.cpp, and remove only the moved definitions. Do this one extraction before moving validation/detection functions. No application files changed during this planning follow-up; existing source was inspected, and no tests were rerun because only documentation changed. The last successful checks remain the structured-input build/tests/replay above.
+
+## Shared reading header completed
+
+The user requested implementation of the proposed extraction. Created cpp/sensor_reading.h with an include guard, its own <string> include, ReadingValidity, and SensorReading using std::string. main.cpp now includes the header and no longer duplicates these definitions. The detector and validation functions remain in main.cpp for the next lesson. The build command is unchanged because the new file is a header.
+
+Verification: documented C++17 build succeeded without warnings; all existing assertions passed; replay retained all nine expected statuses and simulated timestamps 0–800 ms. `git diff --check` passed. No commit, push, or generated-file cleanup was performed. Long-term phases remain planned, not implemented.

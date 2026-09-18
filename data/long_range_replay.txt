@@ -1,0 +1,16 @@
+# Synthetic kilometer-scale measurements, not field data.
+0 north 6500
+0 south 7000
+200 north 5900
+200 south 5800
+600 north 5800
+600 south 7000
+1000 north 5600
+1200 north 5500
+1200 south 7000
+1400 north 15000
+1600 north 5400
+# Silent sensors become missing; the north alert stays active.
+TICK 2600
+2700 north 6500
+2700 south 7000

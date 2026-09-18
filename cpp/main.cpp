@@ -1,138 +1,145 @@
+#include "detector.h"
+#include "monitor.h"
+#include "replay.h"
+
+#include <filesystem>
+#include <fstream>
 #include <iostream>
+#include <limits>
+#include <stdexcept>
 #include <string>
-#include <cassert>
 
 using std::cin;
 using std::cout;
 using std::string;
-using std::to_string;
 
-string processReading(
-    double distanceMeters,
-    int& consecutiveNearReadings,
-    bool& alertActive
-) {
-    const double minDistanceMeters = 0.02;
-    const double maxDistanceMeters = 4.0;
-    const double alertDistanceMeters = 1.0;
-    const int requiredNearReadings = 3;
+void runTests();
 
-    if (distanceMeters < minDistanceMeters ||
-        distanceMeters > maxDistanceMeters) {
-
-        consecutiveNearReadings = 0;
-        return "SENSOR ERROR: Zone status unknown";
-    }
-
-    if (distanceMeters < alertDistanceMeters) {
-        if (consecutiveNearReadings < requiredNearReadings) {
-            ++consecutiveNearReadings;
-        }
-
-        if (!alertActive &&
-            consecutiveNearReadings >= requiredNearReadings) {
-
-            alertActive = true;
-            return "ALERT STARTED: Sustained nearby detection";
-        }
-
-        if (alertActive) {
-            return "Object remains inside monitoring zone";
-        }
-
-        return "Checking: " + to_string(consecutiveNearReadings)
-             + "/" + to_string(requiredNearReadings)
-             + " nearby readings";
-    }
-
-    consecutiveNearReadings = 0;
-
-    if (alertActive) {
-        alertActive = false;
-        return "ALERT CLEARED: Object outside monitoring zone";
-    }
-
-    return "Object outside monitoring zone";
+namespace {
+void usage() {
+    cout << "Usage:\n"
+         << "  sentry                         Legacy distance input on stdin\n"
+         << "  sentry --test                  Run all automated checks\n"
+         << "  sentry --replay FILE [--config FILE] [--events NEW_CSV]\n"
+         << "\nReplay rows: timestamp_ms sensor_id distance_m, or TICK timestamp_ms.\n"
+         << "Timestamps use a shared simulated session clock, not calendar time.\n";
 }
 
-void runTests() {
-    int count = 0;
-    bool active = false;
-    string result;
+int runLegacy() {
+    int consecutiveNearReadings = 0;
+    bool alertActive = false;
+    cout << "Sentry system started\n";
+    SensorReading reading;
+    reading.sensorId = "front";
+    const long long sampleIntervalMs = 100;
+    cout << "Simulated clock: 100 ms per reading, starting at 0 ms.\n";
+    cout << "Enter distances in meters. Type q to quit.\n";
+    while (cin >> reading.distanceMeters) {
+        const string status = processReading(reading, consecutiveNearReadings, alertActive);
+        cout << "Sensor: " << reading.sensorId
+             << " | Simulated time: " << reading.timestampMs << " ms\n";
+        cout << "Distance: " << reading.distanceMeters << " meters\n";
+        cout << status << "\n\n";
+        if (reading.timestampMs > std::numeric_limits<long long>::max() - sampleIntervalMs) {
+            throw std::overflow_error("Simulated clock exhausted");
+        }
+        reading.timestampMs += sampleIntervalMs;
+    }
+    cout << "Input ended. Sentry system stopped.\n";
+    return 0;
+}
 
-    // One nearby reading must not start an alert.
-    processReading(0.8, count, active);
-    assert(count == 1);
-    assert(active == false);
-
-    // An outside reading must reset the count.
-    processReading(2.0, count, active);
-    assert(count == 0);
-    assert(active == false);
-
-    // Two nearby readings must still leave the alert off.
-    processReading(0.8, count, active);
-    processReading(0.7, count, active);
-    assert(count == 2);
-    assert(active == false);
-
-    // The third nearby reading must start the alert.
-    result = processReading(0.6, count, active);
-    assert(count == 3);
-    assert(active == true);
-    assert(result == "ALERT STARTED: Sustained nearby detection");
-
-    // Further nearby readings must not restart the alert.
-    result = processReading(0.5, count, active);
-    assert(count == 3);
-    assert(active == true);
-    assert(result == "Object remains inside monitoring zone");
-
-    // An invalid reading must not clear an existing alert.
-    result = processReading(129.0, count, active);
-    assert(count == 0);
-    assert(active == true);
-    assert(result == "SENSOR ERROR: Zone status unknown");
-
-    // A valid outside reading must clear the alert.
-    result = processReading(2.0, count, active);
-    assert(count == 0);
-    assert(active == false);
-    assert(result == "ALERT CLEARED: Object outside monitoring zone");
-
-    // Exactly 1 meter is outside our alert zone.
-    result = processReading(1.0, count, active);
-    assert(count == 0);
-    assert(active == false);
-    assert(result == "Object outside monitoring zone");
-
-    cout << "All monitor checks passed.\n";
+int runReplay(const string& replayPath, const string& configPath, const string& eventsPath) {
+    MonitorConfig config;
+    if (!configPath.empty()) {
+        std::ifstream file(configPath);
+        if (!file) throw std::runtime_error("Cannot open config: " + configPath);
+        config = loadConfig(file);
+    }
+    Monitor monitor(config);
+    std::ifstream input(replayPath);
+    if (!input) throw std::runtime_error("Cannot open replay: " + replayPath);
+    std::ofstream log;
+    if (!eventsPath.empty()) {
+        if (std::filesystem::exists(eventsPath)) {
+            throw std::runtime_error("Event file already exists; choose a new path: " + eventsPath);
+        }
+        log.open(eventsPath);
+        if (!log) throw std::runtime_error("Cannot create event file: " + eventsPath);
+        writeEventHeader(log);
+    }
+    cout << "Timestamped simulation: range " << config.minDistanceMeters << ".."
+         << config.maxDistanceMeters << " m, zone < " << config.zoneMeters
+         << " m, required duration " << config.requiredDurationMs << " ms.\n";
+    cout << "Simulation settings do not establish hardware range.\n";
+    string line;
+    std::size_t lineNumber = 0;
+    std::size_t rejected = 0;
+    while (std::getline(input, line)) {
+        ++lineNumber;
+        try {
+            const auto record = parseReplayLine(line);
+            if (!record) continue;
+            const auto events = record->reading ? monitor.process(*record->reading)
+                                                : monitor.advanceTime(record->timestampMs);
+            for (const auto& event : events) {
+                printEvent(cout, event);
+                if (log.is_open()) writeEventCsv(log, event);
+                if (event.type == EventType::InputRejected) {
+                    ++rejected;
+                    std::cerr << "Replay line " << lineNumber << ": " << event.message << '\n';
+                }
+            }
+        } catch (const std::invalid_argument& error) {
+            ++rejected;
+            std::cerr << "Replay line " << lineNumber << ": " << error.what() << '\n';
+        } catch (const std::out_of_range& error) {
+            ++rejected;
+            std::cerr << "Replay line " << lineNumber << ": number out of range: " << error.what() << '\n';
+        }
+        if (log.is_open() && !log) throw std::runtime_error("Failed to write event history");
+    }
+    if (input.bad()) throw std::runtime_error("Failed to read replay");
+    if (log.is_open()) {
+        log.flush();
+        if (!log) throw std::runtime_error("Failed to flush event history");
+    }
+    cout << "Replay ended; rejected records: " << rejected << ".\n";
+    return rejected == 0 ? 0 : 2;
+}
 }
 
 int main(int argc, char* argv[]) {
-    if (argc == 2 && string(argv[1]) == "--test") {
-        runTests();
-        return 0;
+    try {
+        if (argc == 1) return runLegacy();
+        if (argc == 2 && string(argv[1]) == "--test") {
+            runTests();
+            return 0;
+        }
+        if (argc == 2 && string(argv[1]) == "--help") {
+            usage();
+            return 0;
+        }
+        string replayPath, configPath, eventsPath;
+        for (int i = 1; i < argc; ++i) {
+            const string option = argv[i];
+            string* destination = nullptr;
+            if (option == "--replay") destination = &replayPath;
+            else if (option == "--config") destination = &configPath;
+            else if (option == "--events") destination = &eventsPath;
+            else throw std::invalid_argument("Unknown option: " + option);
+            if (!destination->empty() || i + 1 >= argc) {
+                throw std::invalid_argument("Duplicate option or missing value: " + option);
+            }
+            *destination = argv[++i];
+            if (destination->empty() || destination->rfind("--", 0) == 0) {
+                throw std::invalid_argument("Missing value: " + option);
+            }
+        }
+        if (replayPath.empty()) throw std::invalid_argument("--config and --events require --replay");
+        return runReplay(replayPath, configPath, eventsPath);
+    } catch (const std::exception& error) {
+        std::cerr << "Error: " << error.what() << '\n';
+        return 1;
     }
-    double distanceMeters = 0.0;
-    int consecutiveNearReadings = 0;
-    bool alertActive = false;
-
-    cout << "Sentry system started\n";
-    cout << "Enter distances in meters. Type q to quit.\n";
-
-    while (cin >> distanceMeters) {
-        string status = processReading(
-            distanceMeters,
-            consecutiveNearReadings,
-            alertActive
-        );
-
-        cout << "Distance: " << distanceMeters << " meters\n";
-        cout << status << "\n\n";
-    }
-
-    cout << "Input ended. Sentry system stopped.\n";
-
-    return 0;
 }

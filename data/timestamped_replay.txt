@@ -1,0 +1,18 @@
+# timestamp_ms sensor_id distance_m
+# One shared session clock. Different sensors can share a timestamp.
+0 front 0.8
+0 rear 2.0
+100 front 0.7
+100 rear 0.9
+200 front 0.6
+200 rear 2.0
+300 front 129
+400 front 0.5
+# A clock tick represents silence without fabricating a distance.
+TICK 1400
+1500 front 2.0
+1500 rear 2.0
+2000 front 0.8
+2100 front 0.7
+2200 front 0.6
+2300 front 1.0
