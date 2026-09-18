@@ -1,0 +1,12 @@
+# macOS files
+.DS_Store
+
+# Compiled output
+build/
+*.o
+*.dSYM/
+
+# Python environment and cache
+.venv/
+__pycache__/
+*.pyc
