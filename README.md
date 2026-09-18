@@ -1,13 +1,29 @@
-# Sentry System
+## Distance monitor
 
-A monitoring system I am building step by step with C++ and Python.
+A C++ proximity monitor using simulated distance measurements.
 
-## Goal
-Process sensor readings, track movement, detect events, and display results.
+### Build
+```bash
+mkdir -p build
+clang++ -std=c++17 -Wall -Wextra cpp/main.cpp -o build/sentry
+```
 
-## Development approach
-Start with simulated data and virtual hardware before using physical components.
+### Run interactively
+```bash
+./build/sentry
+```
 
-## Current progress
-- Created the project workspace.
-- Initialized Git.
+### Replay a scenario
+```bash
+./build/sentry < data/proximity_test.txt
+```
+
+### Run automated checks
+```bash
+./build/sentry --test
+```
+
+### Current limitations
+- Measurements are simulated.
+- Detection uses consecutive readings, not elapsed time.
+- Interactive input stops on any nonnumeric input.
