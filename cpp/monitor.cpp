@@ -6,6 +6,21 @@
 #include <utility>
 
 namespace {
+void validateConfig(const MonitorConfig& config) {
+    if (!std::isfinite(config.minDistanceMeters) ||
+        !std::isfinite(config.maxDistanceMeters) ||
+        !std::isfinite(config.zoneMeters) ||
+        config.minDistanceMeters < 0 ||
+        config.maxDistanceMeters <= config.minDistanceMeters ||
+        config.zoneMeters <= config.minDistanceMeters ||
+        config.zoneMeters > config.maxDistanceMeters ||
+        config.requiredDurationMs <= 0 || config.maxSampleGapMs <= 0 ||
+        config.missingAfterMs <= config.maxSampleGapMs) {
+        throw std::invalid_argument("Invalid monitor configuration: require finite ordered ranges, "
+                                    "positive durations, and missing_after_ms > max_sample_gap_ms");
+    }
+}
+
 MonitorEvent eventFor(long long time, const std::string& id, EventType type,
                       const SensorState& state, const std::string& message) {
     MonitorEvent event;
@@ -30,23 +45,23 @@ bool validSensorId(const std::string& id) {
 }
 
 Monitor::Monitor(MonitorConfig config) : config_(config) {
-    if (!std::isfinite(config.minDistanceMeters) ||
-        !std::isfinite(config.maxDistanceMeters) ||
-        !std::isfinite(config.zoneMeters) ||
-        config.minDistanceMeters < 0 ||
-        config.maxDistanceMeters <= config.minDistanceMeters ||
-        config.zoneMeters <= config.minDistanceMeters ||
-        config.zoneMeters > config.maxDistanceMeters ||
-        config.requiredDurationMs <= 0 || config.maxSampleGapMs <= 0 ||
-        config.missingAfterMs <= config.maxSampleGapMs) {
-        throw std::invalid_argument("Invalid monitor configuration: require finite ordered ranges, "
-                                    "positive durations, and missing_after_ms > max_sample_gap_ms");
+    validateConfig(config_);
+}
+
+void Monitor::registerSensor(SensorDefinition definition) {
+    if (!validSensorId(definition.sensorId)) {
+        throw std::invalid_argument("Invalid sensor ID");
     }
+    if (sensors_.find(definition.sensorId) != sensors_.end()) {
+        throw std::invalid_argument("Sensor already registered: " + definition.sensorId);
+    }
+    validateConfig(definition.config);
+    sensors_.emplace(definition.sensorId, SensorRecord{definition.config, clockMs_, {}});
 }
 
 const SensorState* Monitor::stateFor(const std::string& id) const {
-    const auto it = states_.find(id);
-    return it == states_.end() ? nullptr : &it->second;
+    const auto it = sensors_.find(id);
+    return it == sensors_.end() ? nullptr : &it->second.state;
 }
 
 std::vector<MonitorEvent> Monitor::advanceTime(long long timestampMs) {
@@ -55,15 +70,16 @@ std::vector<MonitorEvent> Monitor::advanceTime(long long timestampMs) {
     }
     clockMs_ = timestampMs;
     std::vector<MonitorEvent> events;
-    for (auto& entry : states_) {
+    for (auto& entry : sensors_) {
         const std::string& id = entry.first;
-        SensorState& state = entry.second;
-        const long long gap = timestampMs - *state.lastReadingMs;
-        if (gap > config_.maxSampleGapMs) {
+        SensorRecord& sensor = entry.second;
+        SensorState& state = sensor.state;
+        const long long gap = timestampMs - state.lastReadingMs.value_or(sensor.registeredAtMs);
+        if (gap > sensor.config.maxSampleGapMs) {
             state.nearSinceMs.reset();
             state.zone = ZoneStatus::Unknown;
         }
-        if (gap >= config_.missingAfterMs && state.health != SensorHealth::Missing) {
+        if (gap >= sensor.config.missingAfterMs && state.health != SensorHealth::Missing) {
             state.health = SensorHealth::Missing;
             state.zone = ZoneStatus::Unknown;
             events.push_back(eventFor(timestampMs, id, EventType::SensorMissing, state,
@@ -76,7 +92,7 @@ std::vector<MonitorEvent> Monitor::advanceTime(long long timestampMs) {
 std::vector<MonitorEvent> Monitor::process(SensorReading reading) {
     const SensorState* previous = stateFor(reading.sensorId);
     if (!validSensorId(reading.sensorId) || reading.timestampMs < clockMs_ ||
-        (previous && reading.timestampMs <= *previous->lastReadingMs)) {
+        (previous && previous->lastReadingMs && reading.timestampMs <= *previous->lastReadingMs)) {
         const SensorState unchanged = previous ? *previous : SensorState{};
         // Rejected input cannot advance the clock, clear alerts, or refresh health.
         return {eventFor(reading.timestampMs, reading.sensorId, EventType::InputRejected,
@@ -84,11 +100,15 @@ std::vector<MonitorEvent> Monitor::process(SensorReading reading) {
     }
 
     auto events = advanceTime(reading.timestampMs);
-    SensorState& state = states_[reading.sensorId];
+    // Replay inputs can still discover new sensors using the monitor's default settings.
+    if (!previous) registerSensor({reading.sensorId, config_});
+    SensorRecord& sensor = sensors_.at(reading.sensorId);
+    SensorState& state = sensor.state;
+    const MonitorConfig& config = sensor.config;
     const SensorHealth priorHealth = state.health;
     state.lastReadingMs = reading.timestampMs;
     reading.validity = validateDistance(reading.distanceMeters,
-                                       config_.minDistanceMeters, config_.maxDistanceMeters);
+                                       config.minDistanceMeters, config.maxDistanceMeters);
 
     if (reading.validity != ReadingValidity::Valid) {
         state.health = SensorHealth::Invalid;
@@ -103,7 +123,7 @@ std::vector<MonitorEvent> Monitor::process(SensorReading reading) {
     }
 
     state.health = SensorHealth::Healthy;
-    state.zone = reading.distanceMeters < config_.zoneMeters ? ZoneStatus::Inside : ZoneStatus::Outside;
+    state.zone = reading.distanceMeters < config.zoneMeters ? ZoneStatus::Inside : ZoneStatus::Outside;
     if (priorHealth == SensorHealth::Invalid || priorHealth == SensorHealth::Missing) {
         auto recovered = eventFor(reading.timestampMs, reading.sensorId, EventType::SensorRecovered,
                                   state, "Valid measurements resumed");
@@ -118,7 +138,7 @@ std::vector<MonitorEvent> Monitor::process(SensorReading reading) {
     if (state.zone == ZoneStatus::Inside) {
         if (!state.nearSinceMs) state.nearSinceMs = reading.timestampMs;
         nearDuration = reading.timestampMs - *state.nearSinceMs;
-        if (!state.alertActive && nearDuration >= config_.requiredDurationMs) {
+        if (!state.alertActive && nearDuration >= config.requiredDurationMs) {
             state.alertActive = true;
             type = EventType::AlertStarted;
             message = "Sustained nearby detection";

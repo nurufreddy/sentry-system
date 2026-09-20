@@ -143,7 +143,30 @@ There are three separate concepts:
 - **Health:** whether a known sensor is healthy, invalid, or missing.
 - **Zone/alert:** what the latest usable observation implies, and whether an alert remains active.
 
-After a gap exceeds `max_sample_gap_ms`, the zone becomes unknown even before the missing timeout. Sensors are discovered on their first accepted timestamped measurement; a sensor that has never reported is not yet monitored for silence.
+After a gap exceeds `max_sample_gap_ms`, the zone becomes unknown even before the missing timeout. Replay inputs discover sensors on their first accepted timestamped measurement. The C++ API also supports registering expected sensors before they report.
+
+## Registering expected sensors in C++
+
+Run the small registration example:
+
+```bash
+make registration-demo
+```
+
+It registers `north` at session time 0 ms with the default settings. Health is `UNKNOWN` through 999 ms, becomes `MISSING` at 1000 ms with no readings, and recovers when a valid outside reading arrives at 1100 ms. The events come from the same monitor used by replay; this example advances simulation time immediately.
+
+The API call is:
+
+```cpp
+Monitor monitor;
+monitor.registerSensor({"north", MonitorConfig{}});
+```
+
+`registerSensor(SensorDefinition)` copies the supplied sensor settings and records the current session clock as registration time. It leaves `lastReadingMs` empty until a reading arrives. Before that first reading, silence is measured from registration; afterward it is measured from the latest accepted reading timestamp. A first reading at registration time is allowed. A reading arriving at the missing deadline can produce `SENSOR_MISSING` followed by `SENSOR_RECOVERED` in the same call because the clock check runs before the measurement.
+
+Each registered sensor uses its own distance limits, zone, required duration, allowed sample gap, and missing timeout. Invalid IDs, invalid settings, or an already known ID throw `std::invalid_argument` without replacing existing state. Registration does not advance time or emit a measurement event. As with replay, `advanceTime()` or a new reading must advance the clock for timeouts to be checked.
+
+Unregistered IDs remain automatically discoverable using the `Monitor` constructor's configuration, preserving existing replay behavior. Explicit definitions use the settings supplied in `SensorDefinition`; `MonitorConfig{}` supplies the standard defaults, even when the monitor was constructed with different defaults. Registration is currently available through C++ and this example; the replay file format and dashboard do not yet accept a sensor registry or individual settings.
 
 ## Event history
 
@@ -163,6 +186,7 @@ Events include `CHECKING`, `ALERT_STARTED`, `INSIDE`, `OUTSIDE`, `ALERT_CLEARED`
 | `cpp/replay.h/.cpp` | Replay/config parsing and event formatting |
 | `cpp/main.cpp` | CLI, input/output, selecting the scenario |
 | `cpp/tests.cpp` | C++ validation and state-transition checks |
+| `cpp/registration_demo.cpp` | Expected-sensor silence and first-reading recovery example |
 | `python/sentry_server.py` | Loopback HTTP API, C++ replay execution, input snapshots, SQLite history |
 | `web/index.html` | Dashboard layout and controls |
 | `web/app.js` | Session loading, playback, freshness display, distance chart, and event filters |
@@ -174,6 +198,6 @@ Events include `CHECKING`, `ALERT_STARTED`, `INSIDE`, `OUTSIDE`, `ALERT_CLEARED`
 
 ## Limits and next steps
 
-The C++ monitor is single-threaded and applies one range/timing configuration to all sensors in a run. The local service permits one replay at a time. A distance reading is not an object track; multiple objects, direction/position, and matching observations across sensors are not implemented. The state map grows with discovered sensor IDs. SQLite provides persistent history on this computer; distributed logging, station networking, user accounts, and retention/backup management are not implemented.
+The C++ monitor is single-threaded and supports individual settings for registered sensors. The replay CLI and dashboard still use one configuration per run and discover sensors from readings. The local service permits one replay at a time. A distance reading is not an object track; multiple objects, direction/position, and matching observations across sensors are not implemented. The state map grows with known sensor IDs. SQLite provides persistent history on this computer; distributed logging, station networking, user accounts, and retention/backup management are not implemented.
 
-Next: run a scenario in the dashboard and trace one alert from the replay input through C++, the API, SQLite, and the display. Sensor-specific configuration and a registered-sensor health model can follow. Movement estimation, timestamped camera observations, sensor fusion, and connected stations remain separate milestones. Hardware range, terrain coverage, false-alarm rates, and reliability must eventually be established by field measurements.
+Next: load an expected-sensor registry through the replay input boundary, then carry sensor definitions through saved sessions and the dashboard so silent sensors and their individual settings can be displayed. Movement estimation, timestamped camera observations, sensor fusion, and connected stations remain separate milestones. Hardware range, terrain coverage, false-alarm rates, and reliability must eventually be established by field measurements.

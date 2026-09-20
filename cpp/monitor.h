@@ -16,6 +16,11 @@ struct MonitorConfig {
     long long missingAfterMs = 1000;
 };
 
+struct SensorDefinition {
+    std::string sensorId;
+    MonitorConfig config;
+};
+
 enum class SensorHealth { Unknown, Healthy, Invalid, Missing };
 enum class ZoneStatus { Unknown, Inside, Outside };
 enum class EventType {
@@ -49,14 +54,23 @@ struct SensorState {
 class Monitor {
 public:
     explicit Monitor(MonitorConfig config = {});
+    // Expect a sensor from the current session time, without inventing a reading.
+    // Copies its settings; invalid definitions and existing IDs throw invalid_argument.
+    void registerSensor(SensorDefinition definition);
     std::vector<MonitorEvent> process(SensorReading reading);
     std::vector<MonitorEvent> advanceTime(long long timestampMs);
     const SensorState* stateFor(const std::string& sensorId) const;
 
 private:
+    struct SensorRecord {
+        MonitorConfig config;
+        long long registeredAtMs;
+        SensorState state;
+    };
+
     MonitorConfig config_;
     long long clockMs_ = 0;
-    std::map<std::string, SensorState> states_;
+    std::map<std::string, SensorRecord> sensors_;
 };
 
 bool validSensorId(const std::string& sensorId);

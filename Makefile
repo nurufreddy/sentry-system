@@ -3,7 +3,7 @@ CXXFLAGS = -std=c++17 -Wall -Wextra -Wpedantic
 SOURCES = cpp/main.cpp cpp/detector.cpp cpp/monitor.cpp cpp/replay.cpp cpp/tests.cpp
 HEADERS = $(wildcard cpp/*.h)
 
-.PHONY: all test replay long-range dashboard
+.PHONY: all test replay long-range registration-demo dashboard
 all: build/sentry
 
 build/sentry: $(SOURCES) $(HEADERS) Makefile
@@ -20,6 +20,13 @@ replay: build/sentry
 
 long-range: build/sentry
 	./build/sentry --config data/long_range_sim.conf --replay data/long_range_replay.txt
+
+build/registration_demo: cpp/registration_demo.cpp cpp/detector.cpp cpp/monitor.cpp cpp/replay.cpp $(HEADERS) Makefile
+	mkdir -p build
+	$(CXX) $(CXXFLAGS) cpp/registration_demo.cpp cpp/detector.cpp cpp/monitor.cpp cpp/replay.cpp -o $@
+
+registration-demo: build/registration_demo
+	./build/registration_demo
 
 dashboard: build/sentry
 	python3 python/sentry_server.py

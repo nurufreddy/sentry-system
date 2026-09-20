@@ -1,5 +1,35 @@
 # Progress
 
+## Sensor registration completed — 2026-09-19
+
+The user asked to continue with the next implementation step. Connected `SensorDefinition` through `Monitor::registerSensor`, which validates the ID/settings, rejects already known IDs without replacing state, and stores a copy of the configuration alongside registration time and live state. Registration uses the current shared session clock and leaves `lastReadingMs` empty until a reading arrives.
+
+Implemented:
+
+- Never-reported sensors become Missing when elapsed time since registration reaches their missing timeout. After the first reading, silence is measured from the latest accepted reading timestamp. Registration itself does not emit a measurement or advance time.
+- Each sensor's range validation, zone boundary, required nearby duration, sample gap, and missing timeout use its own configuration. Existing replay inputs continue automatically discovering IDs with the monitor constructor's settings.
+- Empty last-reading optionals are handled in both reading validation and clock advancement. Registration time never counts toward nearby detection duration. First readings at registration time are accepted; a valid first reading at the missing deadline produces Missing followed by Recovered, consistent with the existing clock-before-reading order.
+- Added cpp/registration_demo.cpp and `make registration-demo`, using the actual monitor and event formatter. Its output shows north Unknown at 0/999 ms, Missing at 1000 ms, and Recovered/Outside after its first valid reading at 1100 ms.
+- README explains the API, clock behavior, individual settings, example command, and current integration limits. AGENTS.md records the next incremental milestone.
+
+Verification: `make registration-demo` compiled without diagnostics and produced the expected transitions. `make test` rebuilt the main engine without diagnostics; all C++ checks (including new registration cases), five CLI tests, and eleven service tests passed. Tests cover timeout boundaries, first-reading recovery, invalid first readings, late registration, extreme clock values, invalid/duplicate registration, independent settings, and automatic-discovery compatibility. Results are recorded in ignored build/registration-test-results.log. An independent code review found no blocking issues.
+
+Current scope: registration is available in the C++ API and standalone example. Replay files and dashboard scenarios do not yet load a registry; the dashboard still uses one configuration per run. No browser files, stored sessions, or physical sensor adapters were changed. Existing user changes were preserved. No commit or push was performed.
+
+Exact next step: run the registration example with the user and explain why registration time differs from last-reading time. Then load expected sensor definitions at the replay input boundary so a replay containing only clock ticks can report a registered sensor missing. Follow with saving those definitions in sessions and showing silent sensors/individual settings in the dashboard.
+
+## Sensor definition added — 2026-09-19
+
+Reinspected the tutoring instructions, monitor header/implementation, and Git status. The monitor still discovers sensors on their first reading and applies one configuration to every sensor. A sensor that never reports cannot currently become Missing.
+
+At the user's explicit request, added `SensorDefinition` immediately after `MonitorConfig` in cpp/monitor.h, containing `std::string sensorId` and `MonitorConfig config`. This separates a sensor's declared identity/rules from its changing `SensorState`. The type is not yet used by the monitor; runtime registration and individual sensor settings remain future work.
+
+Next functional step: register expected sensors and track silence before their first reading, then apply each definition's configuration. Guard empty `lastReadingMs` values in both `advanceTime` and `process`; record registration time separately instead of inventing a received measurement. Preserve existing replay behavior. Verify timeout boundaries and recovery on the first valid reading.
+
+Verification: `make test` rebuilt with C++17 warning flags without diagnostics; all C++ checks, five CLI tests, and eleven service tests passed. Updated this progress note and preserved the existing edit to data/timestamped_replay.txt. No commit or push was performed.
+
+Follow-up: the user independently ran `make test` and reported all checks passing. A subsequent runtime check confirmed python/sentry_server.py is running and GET http://127.0.0.1:8765/api/health returns `{"status":"ready","mode":"simulation"}`. No build/sentry process was present at that check; the service invokes it for scenario runs. SensorDefinition remains a declaration only, with registration still the next functional step. No application changes or additional tests were performed for this status check.
+
 ## Local platform completed — 2026-09-19
 
 The user requested implementation of the platform, then asked to continue. Built a local browser console on top of the existing C++ engine. No application dependencies were added: the service uses Python's standard library and SQLite; the UI uses plain HTML, CSS, and JavaScript.

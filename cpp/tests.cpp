@@ -275,6 +275,194 @@ void runDurationTests() {
     check(simulated.process(sample(202, 10001)).back().type == EventType::SensorError, "configured max range");
 }
 
+void runRegistrationTests() {
+    Monitor silent;
+    silent.registerSensor({"north", MonitorConfig{}});
+    const auto* north = silent.stateFor("north");
+    check(north && north->health == SensorHealth::Unknown && north->zone == ZoneStatus::Unknown,
+          "registration creates an expected sensor with unknown condition");
+    check(!north->lastReadingMs && !north->nearSinceMs && !north->alertActive,
+          "registration is not a measurement or nearby observation");
+    check(silent.advanceTime(999).empty() && north->health == SensorHealth::Unknown,
+          "never-reported sensor remains unknown before its deadline");
+    auto events = silent.advanceTime(1000);
+    check(events.size() == 1 && events[0].type == EventType::SensorMissing &&
+              events[0].sensorId == "north" && events[0].timestampMs == 1000,
+          "never-reported sensor becomes missing exactly at its deadline");
+    check(!events[0].distanceMeters && events[0].validity == ReadingValidity::Unknown &&
+              events[0].health == SensorHealth::Missing && events[0].zone == ZoneStatus::Unknown &&
+              !events[0].alertActive && !north->lastReadingMs,
+          "missing event does not invent a measurement or alert");
+    check(silent.advanceTime(1100).empty(), "never-reported missing event emitted only once");
+    events = silent.process(sample(1100, 0.8, "north"));
+    check(hasEvent(events, EventType::SensorRecovered) && events.back().type == EventType::Checking &&
+              events.back().nearDurationMs == 0 && north->health == SensorHealth::Healthy,
+          "first valid reading recovers a missing registered sensor and starts a fresh duration");
+    check(silent.process(sample(1300, 0.8, "north")).back().type == EventType::AlertStarted,
+          "registration time contributes no nearby detection duration");
+
+    Monitor immediate;
+    immediate.registerSensor({"front", MonitorConfig{}});
+    events = immediate.process(sample(0, 0.8));
+    check(events.size() == 1 && events[0].type == EventType::Checking &&
+              immediate.stateFor("front")->lastReadingMs == 0,
+          "first measurement at registration time is accepted without a false recovery");
+
+    Monitor deadline;
+    deadline.registerSensor({"front", MonitorConfig{}});
+    events = deadline.process(sample(1000, 0.8));
+    check(events.size() == 3 && events[0].type == EventType::SensorMissing &&
+              events[1].type == EventType::SensorRecovered && events[2].type == EventType::Checking,
+          "first valid reading exactly at timeout follows the missing then recovered transition");
+    Monitor invalidFirst;
+    invalidFirst.registerSensor({"front", MonitorConfig{}});
+    events = invalidFirst.process(sample(1000, 129));
+    check(events.size() == 2 && events[0].type == EventType::SensorMissing &&
+              events[1].type == EventType::SensorError &&
+              invalidFirst.stateFor("front")->health == SensorHealth::Invalid,
+          "first invalid reading at timeout does not claim sensor recovery");
+
+    Monitor late;
+    late.advanceTime(5000);
+    late.registerSensor({"late", MonitorConfig{}});
+    check(late.advanceTime(5999).empty(), "late registration timeout starts at current session time");
+    check(late.advanceTime(6000).back().type == EventType::SensorMissing,
+          "late registration reaches its own missing deadline");
+    Monitor extreme;
+    const auto maximum = std::numeric_limits<long long>::max();
+    extreme.advanceTime(maximum - 500);
+    extreme.registerSensor({"late", MonitorConfig{}});
+    check(extreme.advanceTime(maximum).empty(), "registration deadline beyond clock range cannot overflow");
+
+    // A rejected registration must leave established monitoring behavior intact.
+    Monitor protectedMonitor;
+    protectedMonitor.registerSensor({"front", MonitorConfig{}});
+    protectedMonitor.process(sample(0, 0.8));
+    protectedMonitor.process(sample(200, 0.8));
+    const auto before = *protectedMonitor.stateFor("front");
+    MonitorConfig replacement;
+    replacement.zoneMeters = 3.0;
+    mustThrow([&] { protectedMonitor.registerSensor({"front", replacement}); },
+              "duplicate registered sensor rejected");
+    for (const string& id : std::vector<string>{"", "bad,id", "bad id", string(65, 'a')}) {
+        mustThrow([&] { protectedMonitor.registerSensor({id, MonitorConfig{}}); },
+                  "invalid registration ID rejected");
+        check(!protectedMonitor.stateFor(id), "invalid registration creates no sensor");
+    }
+    MonitorConfig invalid;
+    invalid.zoneMeters = std::numeric_limits<double>::quiet_NaN();
+    mustThrow([&] { protectedMonitor.registerSensor({"bad-config", invalid}); },
+              "invalid sensor configuration rejected");
+    check(!protectedMonitor.stateFor("bad-config"), "invalid configuration creates no sensor");
+    invalid = MonitorConfig{};
+    invalid.missingAfterMs = invalid.maxSampleGapMs;
+    mustThrow([&] { protectedMonitor.registerSensor({"bad-timing", invalid}); },
+              "invalid registration timing rejected");
+    check(!protectedMonitor.stateFor("bad-timing"), "invalid timing creates no sensor");
+    const auto& after = *protectedMonitor.stateFor("front");
+    check(after.lastReadingMs == before.lastReadingMs && after.nearSinceMs == before.nearSinceMs &&
+              after.health == before.health && after.zone == before.zone && after.alertActive,
+          "rejected registrations preserve active alert and measurement state");
+    check(protectedMonitor.process(sample(201, 2.0)).back().type == EventType::AlertCleared,
+          "duplicate registration cannot replace the original zone configuration");
+    Monitor discovered;
+    discovered.process(sample(0, 0.8));
+    discovered.process(sample(200, 0.8));
+    mustThrow([&] { discovered.registerSensor({"front", replacement}); },
+              "cannot register over an automatically discovered sensor");
+    check(discovered.stateFor("front")->alertActive &&
+              discovered.process(sample(201, 2.0)).back().type == EventType::AlertCleared,
+          "duplicate discovered sensor preserves both alert and original configuration");
+
+    MonitorConfig nearby;
+    nearby.minDistanceMeters = 0.1;
+    nearby.maxDistanceMeters = 5;
+    nearby.zoneMeters = 2;
+    nearby.requiredDurationMs = 100;
+    nearby.maxSampleGapMs = 150;
+    nearby.missingAfterMs = 400;
+    MonitorConfig distant;
+    distant.minDistanceMeters = 10;
+    distant.maxDistanceMeters = 100;
+    distant.zoneMeters = 50;
+    distant.requiredDurationMs = 300;
+    distant.maxSampleGapMs = 350;
+    distant.missingAfterMs = 800;
+    MonitorConfig defaults;
+    defaults.minDistanceMeters = 0.5;
+    defaults.maxDistanceMeters = 20;
+    defaults.zoneMeters = 10;
+
+    Monitor ranges(defaults);
+    ranges.registerSensor({"near", nearby});
+    ranges.registerSensor({"far", distant});
+    check(ranges.process(sample(0, 0.1, "near")).back().validity == ReadingValidity::Valid &&
+              ranges.process(sample(0, 10, "far")).back().validity == ReadingValidity::Valid,
+          "each sensor accepts its own minimum distance endpoint");
+    check(ranges.process(sample(1, 5, "near")).back().type == EventType::Outside &&
+              ranges.process(sample(1, 100, "far")).back().type == EventType::Outside,
+          "each sensor accepts its own maximum distance endpoint");
+    check(ranges.process(sample(2, 0.09, "near")).back().type == EventType::SensorError &&
+              ranges.process(sample(2, 9.9, "far")).back().type == EventType::SensorError,
+          "each sensor rejects values below its own minimum");
+    check(ranges.process(sample(3, 5.01, "near")).back().type == EventType::SensorError &&
+              ranges.process(sample(3, 100.1, "far")).back().type == EventType::SensorError,
+          "each sensor rejects values above its own maximum");
+    check(ranges.process(sample(4, 2, "near")).back().type == EventType::Outside &&
+              ranges.process(sample(4, 50, "far")).back().type == EventType::Outside,
+          "each sensor uses its own exclusive monitoring zone");
+
+    Monitor timing(defaults);
+    timing.registerSensor({"near", nearby});
+    timing.registerSensor({"far", distant});
+    timing.process(sample(0, 1, "near"));
+    timing.process(sample(0, 40, "far"));
+    timing.process(sample(0, 5, "auto"));
+    check(timing.process(sample(100, 1, "near")).back().type == EventType::AlertStarted,
+          "near sensor uses its shorter duration threshold");
+    check(timing.process(sample(100, 40, "far")).back().type == EventType::Checking,
+          "far sensor retains its longer duration threshold");
+    check(timing.process(sample(100, 5, "auto")).back().type == EventType::Checking &&
+              timing.process(sample(200, 5, "auto")).back().type == EventType::AlertStarted,
+          "unregistered sensor uses monitor defaults for range, zone and duration");
+    check(timing.process(sample(300, 40, "far")).back().type == EventType::AlertStarted,
+          "far sensor completes its own duration");
+    check(timing.stateFor("near")->zone == ZoneStatus::Unknown &&
+              timing.stateFor("far")->zone == ZoneStatus::Inside &&
+              timing.stateFor("near")->alertActive,
+          "only the sensor beyond its sample gap loses zone certainty and keeps its alert");
+    events = timing.advanceTime(500);
+    check(events.size() == 1 && events[0].sensorId == "near" &&
+              events[0].type == EventType::SensorMissing && events[0].alertActive,
+          "near sensor missing timeout uses its own last measurement and configuration");
+    timing.advanceTime(650);
+    check(timing.stateFor("far")->zone == ZoneStatus::Inside, "sensor-specific maximum gap is inclusive");
+    timing.advanceTime(651);
+    check(timing.stateFor("far")->zone == ZoneStatus::Unknown &&
+              timing.stateFor("auto")->zone == ZoneStatus::Inside,
+          "different sample gap settings remain independent");
+    events = timing.advanceTime(1100);
+    check(events.size() == 1 && events[0].sensorId == "far" &&
+              events[0].type == EventType::SensorMissing &&
+              timing.stateFor("auto")->health == SensorHealth::Healthy,
+          "far sensor timeout does not change the automatically discovered sensor timeout");
+    events = timing.advanceTime(1200);
+    check(events.size() == 1 && events[0].sensorId == "auto" && events[0].type == EventType::SensorMissing,
+          "automatically discovered sensor retains the constructor missing timeout");
+
+    Monitor interrupted(defaults);
+    interrupted.registerSensor({"near", nearby});
+    interrupted.registerSensor({"far", distant});
+    interrupted.process(sample(0, 1, "near"));
+    interrupted.process(sample(0, 40, "far"));
+    check(interrupted.process(sample(151, 1, "near")).back().type == EventType::Checking,
+          "sensor-specific sample gap restarts an unfinished nearby duration");
+    interrupted.process(sample(151, 40, "far"));
+    check(interrupted.process(sample(251, 1, "near")).back().type == EventType::AlertStarted &&
+              interrupted.process(sample(300, 40, "far")).back().type == EventType::AlertStarted,
+          "each sensor completes its own uninterrupted nearby duration after a gap");
+}
+
 void runReplayTests() {
     check(!parseReplayLine("  # empty"), "comments");
     const auto record = parseReplayLine("100 front 0.8 # note\r");
@@ -307,6 +495,7 @@ void runReplayTests() {
 void runTests() {
     runLegacyTests();
     runDurationTests();
+    runRegistrationTests();
     runReplayTests();
-    cout << "All monitor checks passed (legacy, duration, health, replay, configuration).\n";
+    cout << "All monitor checks passed (legacy, duration, health, registration, replay, configuration).\n";
 }
