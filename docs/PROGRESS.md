@@ -1,5 +1,15 @@
 # Progress
 
+## Rejected push reconciled — 2026-09-20
+
+The user ran `make test`, committed the registry/dashboard milestone as 4154a23, and attempted a push. All C++ checks, ten CLI tests, and sixteen service tests passed. GitHub rejected the push because remote main had gained 81a2537, which adds .github/workflows/cmake-single-platform.yml.
+
+Fetched origin and rebased the unpublished local commit onto origin/main without conflicts. The local milestone is now 5611f1d; its application changes are unchanged. Verified zero remote-only commits and one local-only commit after the rebase. No push was performed; the user will run it. This progress note is a separate uncommitted documentation update.
+
+Outstanding issue: the newly received GitHub workflow invokes CMake/CTest, but this repository has a Makefile and no CMakeLists.txt. It needs to be aligned with the existing `make test` build before hosted checks can succeed. The workflow was preserved as received during this Git-only reconciliation. No tests were repeated because the application files did not change.
+
+Exact next step: commit this progress note and push the reconciled branch normally, then adapt the GitHub workflow to the project's actual build. The next engineering lesson remains startup silence, first-reading recovery, and a simulated streaming adapter.
+
 ## Registered sensors in saved dashboard sessions — 2026-09-20
 
 At the user's request, connected the replay registry to the Python service, SQLite history, and browser dashboard. The earlier registry CLI work was still uncommitted when this step began; it and the existing newline-only replay edit were preserved.
