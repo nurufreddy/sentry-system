@@ -15,6 +15,8 @@ make test
 
 `make test` runs the C++ state-transition checks, ten end-to-end CLI tests, and sixteen HTTP/service integration tests. The CLI tests include registry loading, startup silence, recovery, independent settings, and validation before CSV creation. The service tests exercise C++ execution, SQLite migration/persistence, CSV export, request validation, registry snapshots, sessions with no events, and silent final ticks. Keep assertions enabled; the test build rejects `-DNDEBUG`. On a system using GCC, use `make CXX=g++`.
 
+The GitHub Actions workflow **Sentry build and tests** runs `make test` from the repository root on pushes to `main` and pull requests targeting `main`. It uses Ubuntu 24.04 with the runner's Clang and Python, and keeps the Makefile's assertions enabled. After pushing, open the repository's **Actions** tab to see the hosted result. The workflow remains in `.github/workflows/cmake-single-platform.yml`, but now uses this project's Makefile rather than CMake/CTest.
+
 Equivalent direct build:
 
 ```bash

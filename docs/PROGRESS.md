@@ -1,5 +1,15 @@
 # Progress
 
+## GitHub workflow corrected — 2026-09-20
+
+Reinspected the repository after the user committed/pushed the branch-sync note: the working tree started clean on local commit 78b2ed9, matching cached origin/main. The newly added workflow still invoked CMake/CTest despite this project having only a Makefile.
+
+Updated .github/workflows/cmake-single-platform.yml in place and named the workflow **Sentry build and tests**. It now checks out the repository and runs `make test` from its root on Ubuntu 24.04, retaining push/pull-request triggers for main. Removed the CMake Release setting and build-directory execution; the Makefile's assertion-enabled C++17 flags remain in use. Added read-only repository permissions and a ten-minute job timeout. README and AGENTS.md document the CI path and expected Actions result. Application code was not changed.
+
+Verification: parsed the workflow YAML and confirmed its build command; forced a local rebuild with `make -B test`, which passed all C++ checks and ten CLI tests. The sandbox prevented the service tests from opening loopback ports, so those sixteen tests were rerun with the required access and passed. Logs are in ignored build/ci-validation.log and build/ci-service-validation.log. Inspected GitHub's official Ubuntu 24.04 runner software list for Clang/Python availability, and an independent read-only review found no Linux-specific issue in the current tests. Local validation does not establish a GitHub-hosted pass.
+
+No commit or push was performed. Exact next step: the user commits/pushes this workflow fix and checks **Sentry build and tests** in GitHub Actions. Once the hosted result is confirmed, return to the registered-sensor first-reading recovery lesson, followed by designing a simulated streaming adapter.
+
 ## Rejected push reconciled — 2026-09-20
 
 The user ran `make test`, committed the registry/dashboard milestone as 4154a23, and attempted a push. All C++ checks, ten CLI tests, and sixteen service tests passed. GitHub rejected the push because remote main had gained 81a2537, which adds .github/workflows/cmake-single-platform.yml.
