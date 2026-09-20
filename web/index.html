@@ -1,0 +1,59 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#10191e"><title>Sentry · Monitoring console</title>
+  <link rel="icon" href="/favicon.svg" type="image/svg+xml"><link rel="stylesheet" href="/style.css">
+  <script src="/app.js" defer></script>
+</head>
+<body>
+  <aside class="sidebar">
+    <a class="brand" href="/" aria-label="Sentry home"><span class="brand-symbol">S</span><span>SENTRY<small>MONITORING SYSTEM</small></span></a>
+    <div class="workspace"><span class="workspace-icon">⌘</span><div>Local workspace<small>Development environment</small></div><span class="status-dot"></span></div>
+    <p class="nav-label">WORKSPACE</p>
+    <nav><a class="nav-link current" href="#overview"><span>◫</span> Overview <span class="nav-number">01</span></a><a class="nav-link" href="#event-history"><span>≡</span> Event history <span class="nav-number">02</span></a></nav>
+    <div class="sidebar-section"><p class="nav-label">SAVED SESSIONS <span id="session-count">0</span></p><div id="sessions" class="sessions"><p class="muted">No sessions yet.</p></div></div>
+    <div class="sidebar-bottom"><span class="mini-mark">↗</span><p>Built to observe.<br><span>Designed to understand.</span></p><div class="version">SENTRY CONSOLE <span>PROTOTYPE / 02</span></div></div>
+  </aside>
+  <main id="overview">
+    <header class="topbar"><div class="breadcrumb">Workspace <span>/</span> <strong>Overview</strong></div><div class="topbar-right"><span id="connection" class="connection">Connecting</span><button id="refresh" class="icon-button" aria-label="Refresh dashboard">↻</button></div></header>
+    <div class="page">
+      <div class="page-heading"><div><p class="eyebrow">SENSOR OPERATIONS</p><h1>Monitoring console<span>.</span></h1><p class="subtitle">One place to observe, replay, and understand your system.</p></div><span class="simulation-badge"><span class="status-dot"></span> SIMULATION</span></div>
+      <div id="error" class="error-banner" role="alert" hidden></div>
+      <div class="metrics" aria-label="Session summary">
+        <article class="metric"><span class="metric-title">Reporting sensors <span>◈</span></span><strong id="metric-sensors">—</strong><span class="metric-foot">Observed in this session</span></article>
+        <article class="metric"><span class="metric-title">Active alerts <span>△</span></span><strong id="metric-alerts">—</strong><span class="metric-foot">At the playback position</span></article>
+        <article class="metric"><span class="metric-title">Sensor issues <span>⌁</span></span><strong id="metric-issues">—</strong><span class="metric-foot">Invalid, missing, or stale</span></article>
+        <article class="metric"><span class="metric-title">Recorded events <span>≡</span></span><strong id="metric-events">—</strong><span class="metric-foot">Complete session history</span></article>
+      </div>
+      <div class="work-grid">
+        <section class="panel plot-panel" aria-labelledby="plot-title">
+          <div class="panel-heading"><div><p class="eyebrow">OBSERVATIONS</p><h2 id="plot-title">Distance over time</h2></div><div id="legend" class="legend"></div></div>
+          <div id="chart" class="chart"><div class="chart-empty"><div class="empty-cross">+</div><h3>Your workspace is ready</h3><p>Run a scenario to see sensor observations here.</p></div></div>
+          <div class="chart-note"><span class="zone-key"></span> Shaded area is inside the monitoring zone <span class="note-right">Distance only · no position data</span></div>
+          <div class="playback">
+            <button id="play" class="play-button" disabled aria-label="Play replay">▶</button>
+            <div class="timeline"><div class="timeline-label"><span id="playback-state">NO SESSION SELECTED</span><span><strong id="clock">0.00 s</strong><span id="duration"> / 0.00 s</span></span></div><input id="timeline" type="range" min="0" max="100" value="0" step="1" disabled aria-label="Replay position"></div>
+            <label class="speed-label"><span class="sr-only">Playback speed</span><select id="speed" aria-label="Playback speed"><option value="0.25">0.25×</option><option value="0.5">0.5×</option><option value="1">1×</option></select></label>
+          </div>
+        </section>
+        <section class="panel scenario-panel" aria-labelledby="scenario-title">
+          <div class="panel-heading"><div><p class="eyebrow">REPLAY LAB</p><h2 id="scenario-title">Run a scenario</h2></div><span class="section-icon">↗</span></div>
+          <p class="panel-description">Exercise the monitoring engine with repeatable sensor data.</p>
+          <div id="scenarios" class="scenario-options"><p class="muted">Loading scenarios…</p></div>
+          <dl id="scenario-config" class="config-list"></dl>
+          <button id="run" class="primary-button" disabled>Run scenario <span>↗</span></button>
+          <p class="scenario-note">Each run is saved locally. Ranges are simulation settings, not hardware capability.</p>
+        </section>
+      </div>
+      <section class="sensor-section" aria-labelledby="sensors-title"><div class="section-heading"><h2 id="sensors-title">Sensor status <span id="sensor-total" class="count-badge">0</span></h2><span class="section-caption">Recorded state at playback position</span></div><div id="sensors" class="sensor-grid"><div class="empty-sensors">Sensors will appear when you run your first scenario.</div></div></section>
+      <section id="event-history" class="panel event-panel" aria-labelledby="event-title">
+        <div class="panel-heading"><div><p class="eyebrow">SESSION ACTIVITY</p><h2 id="event-title">Event history <span id="event-count" class="count-badge">0</span></h2></div><a id="export" class="secondary-button disabled" aria-disabled="true">↓ Export session CSV</a></div>
+        <div class="filters"><div><label for="sensor-filter" class="sr-only">Filter by sensor</label><select id="sensor-filter"><option value="all">All sensors</option></select><label for="event-filter" class="sr-only">Filter by event type</label><select id="event-filter"><option value="all">All events</option><option value="alerts">Alert transitions</option><option value="health">Sensor health</option></select></div><span id="session-label">No session selected</span></div>
+        <div class="table-scroll"><table><thead><tr><th scope="col">SESSION TIME</th><th scope="col">SENSOR</th><th scope="col">EVENT</th><th scope="col">DISTANCE</th><th scope="col">ALERT</th><th scope="col">DETAILS</th></tr></thead><tbody id="events"><tr><td colspan="6" class="empty-table">Run a scenario to start building your event history.</td></tr></tbody></table></div>
+      </section>
+      <footer><span><span class="status-dot"></span> Local processing · Session history stored on this computer</span><span>C++ ENGINE <span class="footer-divider">/</span> PYTHON SERVICE</span></footer>
+    </div>
+  </main>
+</body>
+</html>

@@ -1,0 +1,330 @@
+"""Local monitoring console: C++ replay -> SQLite history -> browser API.
+
+Uses only the Python standard library. Run through `make dashboard` so the
+C++ engine is rebuilt first. The HTTP service binds to loopback only.
+"""
+from __future__ import annotations
+
+import argparse
+import csv
+from datetime import datetime, timezone
+import hashlib
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import io
+import json
+import math
+from pathlib import Path
+import re
+import sqlite3
+import subprocess
+import tempfile
+import threading
+from urllib.parse import urlsplit
+import uuid
+
+ROOT = Path(__file__).resolve().parents[1]
+DEFAULT_CONFIG = {
+    "min_distance_m": 0.02, "max_distance_m": 4.0, "zone_m": 1.0,
+    "required_duration_ms": 200, "max_sample_gap_ms": 500, "missing_after_ms": 1000,
+}
+SCENARIOS = {
+    "proximity": {
+        "id": "proximity", "title": "Perimeter watch",
+        "description": "Two sensors. A nearby detection, invalid reading, silence, and recovery.",
+        "replay": "data/timestamped_replay.txt", "config": None,
+    },
+    "long-range": {
+        "id": "long-range", "title": "Long-range simulation",
+        "description": "North and south sensors, a 6 km zone, and an interruption during an alert.",
+        "replay": "data/long_range_replay.txt", "config": "data/long_range_sim.conf",
+    },
+}
+CSV_FIELDS = ["timestamp_ms", "sensor_id", "event", "distance_m", "validity", "health",
+              "zone", "alert_active", "near_duration_ms", "message"]
+
+
+def scenario_config(scenario, config_text=None):
+    # Mirror the engine's documented defaults and read overrides from its actual file.
+    config = DEFAULT_CONFIG.copy()
+    if scenario["config"]:
+        if config_text is None:
+            config_text = (ROOT / scenario["config"]).read_text()
+        for line in config_text.splitlines():
+            line = line.split("#", 1)[0].strip()
+            if line:
+                key, value = line.split("=", 1)
+                key = key.strip()
+                config[key] = int(value) if key.endswith("_ms") else float(value)
+    return config
+
+
+def public_scenarios():
+    return [{"id": s["id"], "title": s["title"], "description": s["description"],
+             "config": scenario_config(s)} for s in SCENARIOS.values()]
+
+
+def parse_events(text):
+    reader = csv.DictReader(io.StringIO(text))
+    if reader.fieldnames != CSV_FIELDS:
+        raise RuntimeError("Unexpected event schema from C++ engine")
+    events = []
+    for seq, row in enumerate(reader):
+        raw = row["distance_m"]
+        distance = float(raw) if raw else None
+        events.append({
+            "seq": seq, "timestamp_ms": int(row["timestamp_ms"]), "sensor_id": row["sensor_id"],
+            "event": row["event"], "distance_m": distance if distance is None or math.isfinite(distance) else None,
+            "distance_raw": raw, "validity": row["validity"], "health": row["health"],
+            "zone": row["zone"], "alert_active": row["alert_active"] == "true",
+            "near_duration_ms": int(row["near_duration_ms"]), "message": row["message"],
+        })
+    if not events:
+        raise RuntimeError("The replay produced no events")
+    return events
+
+
+class Store:
+    def __init__(self, path):
+        self.path = Path(path)
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        connection = self.connect()
+        try:
+            connection.executescript("""
+                CREATE TABLE IF NOT EXISTS runs (
+                    id TEXT PRIMARY KEY, scenario_id TEXT NOT NULL, title TEXT NOT NULL,
+                    created_at TEXT NOT NULL, duration_ms INTEGER NOT NULL,
+                    event_count INTEGER NOT NULL, alert_count INTEGER NOT NULL,
+                    config_json TEXT NOT NULL, source_hash TEXT NOT NULL,
+                    engine_hash TEXT NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS events (
+                    run_id TEXT NOT NULL REFERENCES runs(id), seq INTEGER NOT NULL,
+                    payload_json TEXT NOT NULL, PRIMARY KEY (run_id, seq)
+                );
+            """)
+            connection.commit()
+        finally:
+            connection.close()
+
+    def connect(self):
+        connection = sqlite3.connect(self.path, timeout=5)
+        connection.row_factory = sqlite3.Row
+        connection.execute("PRAGMA foreign_keys=ON")
+        return connection
+
+    @staticmethod
+    def metadata(row):
+        result = dict(row)
+        result["config"] = json.loads(result.pop("config_json"))
+        return result
+
+    def save(self, metadata, events):
+        connection = self.connect()
+        try:
+            with connection:
+                connection.execute("INSERT INTO runs VALUES (?,?,?,?,?,?,?,?,?,?)", (
+                    metadata["id"], metadata["scenario_id"], metadata["title"], metadata["created_at"],
+                    metadata["duration_ms"], len(events), metadata["alert_count"],
+                    json.dumps(metadata["config"]), metadata["source_hash"], metadata["engine_hash"],
+                ))
+                connection.executemany("INSERT INTO events VALUES (?,?,?)", [
+                    (metadata["id"], e["seq"], json.dumps(e, allow_nan=False)) for e in events
+                ])
+        finally:
+            connection.close()
+
+    def list_runs(self):
+        connection = self.connect()
+        try:
+            return [self.metadata(row) for row in connection.execute(
+                "SELECT * FROM runs ORDER BY created_at DESC LIMIT 100")]
+        finally:
+            connection.close()
+
+    def get(self, run_id):
+        connection = self.connect()
+        try:
+            row = connection.execute("SELECT * FROM runs WHERE id=?", (run_id,)).fetchone()
+            if row is None:
+                return None
+            result = self.metadata(row)
+            result["events"] = [json.loads(event[0]) for event in connection.execute(
+                "SELECT payload_json FROM events WHERE run_id=? ORDER BY seq", (run_id,))]
+            return result
+        finally:
+            connection.close()
+
+
+class Application:
+    def __init__(self, database, engine=None):
+        self.store = Store(database)
+        self.engine = Path(engine or ROOT / "build/sentry")
+        self.run_lock = threading.Lock()
+
+    def run(self, scenario_id):
+        scenario = SCENARIOS[scenario_id]
+        if not self.engine.is_file():
+            raise RuntimeError("C++ engine is missing. Run make first.")
+        replay_bytes = (ROOT / scenario["replay"]).read_bytes()
+        config_text = (ROOT / scenario["config"]).read_text() if scenario["config"] else None
+        engine_bytes = self.engine.read_bytes()
+        with tempfile.TemporaryDirectory(prefix="sentry-run-") as directory:
+            run_directory = Path(directory)
+            event_path = run_directory / "events.csv"
+            replay_path = run_directory / "replay.txt"
+            engine_path = run_directory / "sentry"
+            replay_path.write_bytes(replay_bytes)
+            engine_path.write_bytes(engine_bytes)
+            engine_path.chmod(0o700)
+            command = [str(engine_path), "--replay", str(replay_path), "--events", str(event_path)]
+            if scenario["config"]:
+                config_path = run_directory / "monitor.conf"
+                config_path.write_text(config_text)
+                command += ["--config", str(config_path)]
+            result = subprocess.run(command, cwd=ROOT, capture_output=True, text=True, timeout=10)
+            if result.returncode:
+                raise RuntimeError("C++ replay failed: " + (result.stderr.strip() or result.stdout.strip())[:1000])
+            events = parse_events(event_path.read_text())
+        config = scenario_config(scenario, config_text)
+        # A final TICK may emit no new events, but still belongs to the session.
+        timestamps = []
+        for line in replay_bytes.decode().splitlines():
+            fields = line.split("#", 1)[0].split()
+            if fields:
+                timestamps.append(int(fields[1] if fields[0] == "TICK" else fields[0]))
+        metadata = {
+            "id": uuid.uuid4().hex, "scenario_id": scenario_id, "title": scenario["title"],
+            "created_at": datetime.now(timezone.utc).isoformat(timespec="milliseconds"),
+            "duration_ms": max(timestamps),
+            "event_count": len(events),
+            "alert_count": sum(event["event"] == "ALERT_STARTED" for event in events),
+            "config": config,
+            "source_hash": hashlib.sha256(replay_bytes).hexdigest(),
+            "engine_hash": hashlib.sha256(engine_bytes).hexdigest(),
+        }
+        self.store.save(metadata, events)
+        return {**metadata, "events": events}
+
+
+def create_server(app, port=8765):
+    class Handler(BaseHTTPRequestHandler):
+        server_version = "SentryLocal/1.0"
+
+        def send_bytes(self, status, body, content_type, extra=None):
+            self.send_response(status)
+            self.send_header("Content-Type", content_type)
+            self.send_header("Content-Length", str(len(body)))
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.send_header("Content-Security-Policy", "default-src 'self'; script-src 'self'; style-src 'self'; "
+                             "img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'")
+            if extra:
+                for key, value in extra.items():
+                    self.send_header(key, value)
+            self.end_headers()
+            self.wfile.write(body)
+
+        def send_json(self, status, value):
+            self.send_bytes(status, json.dumps(value, allow_nan=False).encode(), "application/json; charset=utf-8")
+
+        def valid_host(self):
+            port = self.server.server_address[1]
+            return self.headers.get("Host") in {f"127.0.0.1:{port}", f"localhost:{port}"}
+
+        def do_GET(self):
+            if not self.valid_host():
+                return self.send_json(403, {"error": "Use the local dashboard address"})
+            path = urlsplit(self.path).path
+            try:
+                if path == "/api/scenarios":
+                    return self.send_json(200, {"scenarios": public_scenarios()})
+                if path == "/api/runs":
+                    return self.send_json(200, {"runs": app.store.list_runs()})
+                if path == "/api/health":
+                    return self.send_json(200, {"status": "ready" if app.engine.is_file() else "engine_missing", "mode": "simulation"})
+                match = re.fullmatch(r"/api/runs/([0-9a-f]{32})(/events.csv)?", path)
+                if match:
+                    run = app.store.get(match[1])
+                    if run is None:
+                        return self.send_json(404, {"error": "Session not found"})
+                    if match[2]:
+                        output = io.StringIO(newline="")
+                        writer = csv.DictWriter(output, fieldnames=CSV_FIELDS)
+                        writer.writeheader()
+                        for event in run["events"]:
+                            row = {field: event[field] for field in CSV_FIELDS}
+                            row["distance_m"] = event["distance_raw"]
+                            row["alert_active"] = str(event["alert_active"]).lower()
+                            writer.writerow(row)
+                        return self.send_bytes(200, output.getvalue().encode(), "text/csv; charset=utf-8", {
+                            "Content-Disposition": f'attachment; filename="sentry-{run["id"]}.csv"'})
+                    return self.send_json(200, run)
+                static = {"/": ("index.html", "text/html"), "/app.js": ("app.js", "text/javascript"),
+                          "/style.css": ("style.css", "text/css"), "/favicon.svg": ("favicon.svg", "image/svg+xml")}
+                if path in static:
+                    name, content_type = static[path]
+                    return self.send_bytes(200, (ROOT / "web" / name).read_bytes(), content_type + "; charset=utf-8")
+                return self.send_json(404, {"error": "Not found"})
+            except (OSError, sqlite3.Error, ValueError) as error:
+                self.log_error("Read failed: %s", error)
+                return self.send_json(500, {"error": "Could not load local history"})
+
+        def do_POST(self):
+            if not self.valid_host():
+                return self.send_json(403, {"error": "Use the local dashboard address"})
+            origin = self.headers.get("Origin")
+            if origin and origin != f'http://{self.headers.get("Host")}':
+                return self.send_json(403, {"error": "Cross-origin requests are not allowed"})
+            if urlsplit(self.path).path != "/api/runs":
+                return self.send_json(404, {"error": "Not found"})
+            if self.headers.get("Content-Type", "").split(";", 1)[0] != "application/json":
+                return self.send_json(415, {"error": "Send application/json"})
+            try:
+                length = int(self.headers.get("Content-Length", "0"))
+                if not 0 < length <= 4096:
+                    return self.send_json(400, {"error": "Invalid request size"})
+                body = json.loads(self.rfile.read(length))
+                if not isinstance(body, dict) or set(body) != {"scenario_id"}:
+                    return self.send_json(400, {"error": "Supply only scenario_id"})
+                scenario_id = body["scenario_id"]
+                if not isinstance(scenario_id, str) or scenario_id not in SCENARIOS:
+                    return self.send_json(400, {"error": "Unknown scenario"})
+            except (ValueError, UnicodeDecodeError):
+                return self.send_json(400, {"error": "Invalid JSON request"})
+            if not app.run_lock.acquire(blocking=False):
+                return self.send_json(409, {"error": "Another replay is running. Try again shortly."})
+            try:
+                result = app.run(scenario_id)
+                return self.send_json(201, result)
+            except (RuntimeError, OSError, ValueError, sqlite3.Error, subprocess.TimeoutExpired) as error:
+                self.log_error("Replay failed: %s", error)
+                return self.send_json(500, {"error": str(error)[:1000]})
+            finally:
+                app.run_lock.release()
+
+    return ThreadingHTTPServer(("127.0.0.1", port), Handler)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--port", type=int, default=8765)
+    parser.add_argument("--database", type=Path, default=ROOT / "build/sentry.sqlite3")
+    args = parser.parse_args()
+    if not 1 <= args.port <= 65535:
+        parser.error("port must be between 1 and 65535")
+    app = Application(args.database)
+    if not app.engine.is_file():
+        parser.error("C++ engine is missing. Run make dashboard.")
+    server = create_server(app, args.port)
+    print(f"Sentry console: http://127.0.0.1:{server.server_address[1]}", flush=True)
+    print(f"Local simulation history: {args.database}", flush=True)
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        server.server_close()
+
+
+if __name__ == "__main__":
+    main()

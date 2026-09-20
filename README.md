@@ -1,19 +1,19 @@
 # Sentry system
 
-A C++/Python learning project for a physical monitoring tower. The current milestone is a **simulation-first C++ monitoring core** with independent sensor states, timestamped replay, duration-based alerts, sensor health, and structured event history.
+A C++/Python learning project for a physical monitoring tower. The current milestone is a **local simulation platform**: a C++ monitoring core, a Python HTTP service, SQLite session history, and a browser dashboard. The core maintains independent sensor states, replays timestamped readings, detects sustained proximity, and records sensor health and alerts.
 
-The long-term direction is multi-sensor tracking, camera integration, and a dashboard. Simulated kilometer-scale distances are test inputs, not demonstrated hardware capability. There is no hardware integration or validated 50 km detection system here.
+The long-term direction is multi-sensor tracking, camera integration, and connected stations. Simulated kilometer-scale distances are test inputs, not demonstrated hardware capability. There is no hardware integration or validated 50 km detection system here.
 
 ## Build and test
 
-Run from the repository root. Requires a C++17 compiler, Make, and Python 3 for CLI integration tests. No third-party dependencies.
+Run from the repository root. Requires a C++17 compiler, Make, and Python 3 for the local service and integration tests. The service uses Python's standard library, including SQLite; the dashboard uses plain HTML, CSS, and JavaScript. No third-party application dependencies or package installation are required.
 
 ```bash
 make
 make test
 ```
 
-`make test` runs the C++ state-transition checks plus five end-to-end CLI tests. Keep assertions enabled; the test build rejects `-DNDEBUG`. On a system using GCC, use `make CXX=g++`.
+`make test` runs the C++ state-transition checks, five end-to-end CLI tests, and eleven HTTP/service integration tests. The service tests exercise C++ execution, SQLite persistence, CSV export, request validation, input snapshots, and silent final ticks. Keep assertions enabled; the test build rejects `-DNDEBUG`. On a system using GCC, use `make CXX=g++`.
 
 Equivalent direct build:
 
@@ -25,6 +25,52 @@ clang++ -std=c++17 -Wall -Wextra -Wpedantic \
 ```
 
 The VS Code default build task now calls `make`. All generated output belongs in `build/`; old `cpp/main` and `.dSYM` outputs are ignored and need not be deleted.
+
+## Open the dashboard
+
+```bash
+make dashboard
+```
+
+Open [http://127.0.0.1:8765](http://127.0.0.1:8765) in a browser. Keep the terminal running; press **Ctrl+C** there to stop the service. `make dashboard` rebuilds the C++ engine when needed before starting Python.
+
+Choose **Perimeter watch** or **Long-range simulation**, then select **Run scenario**. The service runs the C++ replay, saves its results, and starts browser playback of the recorded session. The dashboard provides:
+
+- Play/pause, a timeline slider, and 0.25×, 0.5×, or 1× playback speed.
+- Sensor cards, active-alert counts, and invalid, missing, or stale sensor indicators.
+- An SVG distance-versus-time chart with the configured monitoring zone shaded. Lines break at invalid readings and gaps greater than `max_sample_gap_ms`. It displays distance observations; there is no position map or object tracking yet.
+- Event filters for a sensor, alert transitions, or sensor health. Selecting a sensor card also filters events.
+- Saved sessions that can be reopened after restarting the service, plus **Export session CSV** for the complete session regardless of the current filters or playback position.
+
+The browser marks a reading stale when the playback cursor is more than `max_sample_gap_ms` past its last measurement. A previously healthy card then shows `STALE`, its zone becomes `UNKNOWN`, and its measurement is labeled not current. This display rule does not manufacture missing/recovery events or clear alerts: those transitions come from the C++ event history. Invalid and missing readings are also labeled not current.
+
+History is stored in `build/sentry.sqlite3`. The session list shows the newest 100 runs; older runs remain in the database and can be opened through a saved `?run=...` URL. The creation date uses calendar time, while readings and playback use the simulated session clock. A final `TICK` contributes to playback duration even if it emits no event.
+
+For each run, the service copies the replay input, optional configuration, and engine executable into a temporary directory before execution. Stored events, effective configuration, and SHA-256 hashes of the replay and executable describe those same snapshots. The temporary copies are removed afterward; the database retains results and metadata, not a source/binary archive. Failed replays are not saved as completed sessions.
+
+The HTTP server binds only to `127.0.0.1`, checks local Host headers, and rejects cross-origin writes. It is a local development service with no user authentication or production deployment support. Playback does not read live hardware.
+
+To choose another port or history file after building:
+
+```bash
+make
+python3 python/sentry_server.py --port 8766 --database build/alternate-history.sqlite3
+```
+
+## Local API
+
+The dashboard uses the following endpoints on the same local server:
+
+| Method and path | Result |
+| --- | --- |
+| `GET /api/health` | Engine-file availability and simulation mode |
+| `GET /api/scenarios` | Available scenario IDs, descriptions, and configuration |
+| `POST /api/runs` | Execute a scenario and save a session; JSON body `{"scenario_id":"proximity"}` or `{"scenario_id":"long-range"}` |
+| `GET /api/runs` | Newest 100 sessions with metadata |
+| `GET /api/runs/{id}` | One saved session with ordered events |
+| `GET /api/runs/{id}/events.csv` | Download the complete saved event history |
+
+Run creation returns `201` on success and `409` if another replay is running. Scenario IDs are restricted to the supplied examples; the API does not accept arbitrary paths or commands. Non-finite measurements use JSON `null` for `distance_m` while `distance_raw` retains their original CSV text for export.
 
 ## Run the scenarios
 
@@ -117,12 +163,17 @@ Events include `CHECKING`, `ALERT_STARTED`, `INSIDE`, `OUTSIDE`, `ALERT_CLEARED`
 | `cpp/replay.h/.cpp` | Replay/config parsing and event formatting |
 | `cpp/main.cpp` | CLI, input/output, selecting the scenario |
 | `cpp/tests.cpp` | C++ validation and state-transition checks |
+| `python/sentry_server.py` | Loopback HTTP API, C++ replay execution, input snapshots, SQLite history |
+| `web/index.html` | Dashboard layout and controls |
+| `web/app.js` | Session loading, playback, freshness display, distance chart, and event filters |
+| `web/style.css`, `web/favicon.svg` | Dashboard presentation and icon |
 | `tests/test_cli.py` | CLI, replay, history, recovery, and configuration integration checks |
+| `tests/test_server.py` | HTTP → C++ → SQLite integration, export, request validation, and snapshot checks |
 | `data/` | Repeatable example scenarios and simulation configuration |
 | `docs/PROGRESS.md` | Milestones, verification history, and next lesson |
 
 ## Limits and next steps
 
-This monitor is single-threaded and applies one range/timing configuration to all sensors in a run. A distance reading is not an object track; multiple objects, direction/position, and matching observations across sensors are not implemented. The state map grows with discovered sensor IDs. Event files are local output, not a durable database or distributed log.
+The C++ monitor is single-threaded and applies one range/timing configuration to all sensors in a run. The local service permits one replay at a time. A distance reading is not an object track; multiple objects, direction/position, and matching observations across sensors are not implemented. The state map grows with discovered sensor IDs. SQLite provides persistent history on this computer; distributed logging, station networking, user accounts, and retention/backup management are not implemented.
 
-Next: inspect a timestamped replay and its CSV together, then add sensor-specific configuration and a registered-sensor health model. Movement estimation, timestamped camera observations, sensor fusion, event storage, and a dashboard follow as separate milestones. Hardware range, terrain coverage, false-alarm rates, and reliability must eventually be established by field measurements.
+Next: run a scenario in the dashboard and trace one alert from the replay input through C++, the API, SQLite, and the display. Sensor-specific configuration and a registered-sensor health model can follow. Movement estimation, timestamped camera observations, sensor fusion, and connected stations remain separate milestones. Hardware range, terrain coverage, false-alarm rates, and reliability must eventually be established by field measurements.

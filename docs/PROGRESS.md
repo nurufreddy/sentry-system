@@ -1,5 +1,35 @@
 # Progress
 
+## Local platform completed — 2026-09-19
+
+The user requested implementation of the platform, then asked to continue. Built a local browser console on top of the existing C++ engine. No application dependencies were added: the service uses Python's standard library and SQLite; the UI uses plain HTML, CSS, and JavaScript.
+
+Completed:
+
+- `make dashboard` builds the engine and starts the loopback HTTP service at http://127.0.0.1:8765.
+- The browser runs either supplied scenario through the real C++ executable. Successful runs and ordered events are stored atomically in build/sentry.sqlite3, with separate session IDs, effective configuration, creation times, and source/engine hashes.
+- Each execution uses temporary copies of the replay, configuration, and executable so edits during a run cannot mislabel saved results. Session duration includes silent final ticks even when they emit no events.
+- Added saved-session selection, URL-addressable sessions, play/pause, speed selection, timeline scrubbing, sensor cards, alert/health counts, a responsive distance plot, event filters, and complete-session CSV export.
+- Plot lines break at invalid readings and excessive gaps. The display marks samples stale between recorded events using the saved max-gap setting; it does not invent alert/missing/recovery events. There is no position map because readings have no bearing/location data.
+- The API permits only fixed scenario IDs, rejects unexpected paths/arguments, checks local Host/Origin headers, limits request size, times out engine execution, serializes replay jobs, and reports failures without saving a completed session.
+- README documents the application layers, commands, API, storage, controls, and limitations. AGENTS.md records the new workflow and preserves the user's manual-push preference.
+
+Verification:
+
+- C++ checks and five CLI integration tests passed. Eleven additional HTTP/service tests passed, covering actual engine execution, SQLite persistence, isolated sessions, export, invalid requests, missing engine, input snapshots, and trailing silence.
+- Browser verification with agent-browser: page loads, both scenarios run, sessions reopen after a service restart, play/pause and scrubbing work, sensor/event filters narrow the table, and a filtered-view download still exports all 18 long-range events.
+- At 2600 ms the browser correctly displays one active alert, two missing sensors, and unknown zones. At 2430 ms it displays stale measurements without clearing the active alert.
+- Checked desktop and 390 px mobile layouts; mobile document width equals viewport width. Browser error and console checks were empty. Verification screenshots and CSV exports live under ignored build/.
+- A second agent reviewed service persistence and input consistency; both findings were fixed with regression tests. No remaining actionable findings in that review.
+
+Delivery: changes are intentionally uncommitted and unpushed. The existing user edit that removes the final newline from data/timestamped_replay.txt was preserved. No existing history, binaries, or user files were deleted. The development service remains running for the user; stop it with Ctrl+C in its terminal. Use `make dashboard` to restart later.
+
+Exact next lesson: follow a browser Run scenario request through /api/runs to the C++ subprocess, then the SQLite transaction and rendered events. After the user understands this path, implement registered sensors with per-sensor configuration and a real input-adapter boundary. Camera input, object tracking/fusion, live stations, authentication/deployment, and verified long-range hardware remain future milestones.
+
+## Delivery and Git preference
+
+Monitoring-core commit 5a84c7c was pushed to origin/main and the remote hash was verified. The user subsequently requested to perform future pushes personally. Provide push commands instead of executing them. Recorded this preference in AGENTS.md; these documentation updates are left uncommitted and unpushed. No application changes or new tests were needed. The next engineering lesson remains the long-range replay walkthrough below.
+
 ## Current milestone — 2026-09-18
 
 The user explicitly asked for a larger implementation and to commit/push today's work. Built the reusable C++ monitoring core with timestamped multi-sensor replay, duration alerts, configurable ranges, sensor-health handling, and CSV event history. The original distance-only lesson remains available with unchanged replay output.
