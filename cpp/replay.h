@@ -5,6 +5,7 @@
 #include <iosfwd>
 #include <optional>
 #include <string>
+#include <vector>
 
 struct ReplayRecord {
     long long timestampMs = 0;
@@ -12,6 +13,8 @@ struct ReplayRecord {
 };
 
 MonitorConfig loadConfig(std::istream& input);
+// Each [sensor_id] section independently overrides the supplied defaults.
+std::vector<SensorDefinition> loadSensorRegistry(std::istream& input, MonitorConfig defaults = {});
 std::optional<ReplayRecord> parseReplayLine(const std::string& line);
 void writeEventHeader(std::ostream& output);
 void writeEventCsv(std::ostream& output, const MonitorEvent& event);

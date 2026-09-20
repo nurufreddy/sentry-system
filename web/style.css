@@ -3,3 +3,13 @@
 .color-0{color:#bce88b}.color-1{color:#82c7d2}.color-2{color:#d6ace9}.color-3{color:#f1c17a}.legend-dot{background:currentColor}
 
 .health-stale{color:var(--amber);background:#f1c17a0c}
+
+.sensor-settings{grid-column:1 / -1;display:flex;flex-wrap:wrap;gap:5px 16px;border-top:1px solid var(--line);padding-top:10px;font:9px var(--mono);color:var(--muted)}
+.sensor-name{min-width:0;overflow-wrap:anywhere}
+.plot-panel .panel-heading{flex-wrap:wrap}
+.legend{flex-wrap:wrap;gap:6px 13px}
+.chart-note{align-items:flex-start}
+.zone-key{flex-shrink:0;margin-top:2px}
+.zone-key.multiple{height:0;background:none;border-style:dashed;margin-top:6px}
+.note-right{flex-shrink:0}
+@media(max-width:650px){.sensor-settings{font-size:8px;gap:6px 12px}.sensor-distance small{max-width:130px;line-height:1.5}.legend{font-size:9px}}

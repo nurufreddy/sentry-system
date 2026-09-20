@@ -1,5 +1,46 @@
 # Progress
 
+## Registered sensors in saved dashboard sessions — 2026-09-20
+
+At the user's request, connected the replay registry to the Python service, SQLite history, and browser dashboard. The earlier registry CLI work was still uncommitted when this step began; it and the existing newline-only replay edit were preserved.
+
+Implemented:
+
+- Added the **Expected sensors** dashboard scenario using the existing registry and ticks-only replay. The service copies registry bytes alongside replay/config/engine snapshots and passes the copy to C++ through `--sensors`. Saved metadata includes each sensor's effective configuration and registration time plus the registry SHA-256 hash, derived from the validated snapshots.
+- Added compatible SQLite columns for sensor definitions and registry hash. Older sessions retain their original configuration/events, with empty definitions and a null registry hash. Explicit INSERT columns support both migrated and newly created databases.
+- Successful sessions with zero events are saved, including sessions that end before a timeout and empty replays with duration 0. CSV remains an event log and can contain only its header.
+- The dashboard shows expected sensors at their registration time with Unknown health and no reading, without inventing events. The count is labeled Known sensors. Sensor cards show individual settings and distinguish Awaiting first reading from a stale measurement.
+- Freshness checks, plot range, gap breaks, and zone boundaries use each sensor's saved configuration. Multiple boundaries appear as separate dashed lines; choosing a sensor filters both events and the plot. Older/unlisted sensors use the session defaults. Zero-duration sessions disable playback controls.
+- Updated README and AGENTS.md with the current API, controls, migration behavior, and next lesson.
+
+Verification:
+
+- `make test` passed all C++ checks, ten CLI tests, and sixteen service tests. Service coverage includes registry snapshot consistency during source edits, existing-schema migration, persistence, invalid/missing registries, independent settings, and zero-event sessions. Output is in ignored build/registry-dashboard-test-results.log. JavaScript syntax and whitespace checks passed.
+- Browser: created and reopened an Expected sensors session through the real API. At 0/999 ms both sensors were Unknown with zero displayed events/points; at 1000 ms only north was Missing; at 1500 ms both were Missing. The original ten sessions and 183 events were preserved; one verified scenario added one session and two events.
+- In a separate disposable history database populated through the actual engine, verified north stale while south stayed healthy under different sample-gap settings, selected-sensor chart scales and line breaks, and zero-event/zero-duration display. This test service was stopped afterward; main history was not used for those fixtures.
+- Checked desktop and 390 px mobile layout; mobile page width stayed 390 px. Browser error checks were empty. Screenshots are in ignored build/registry-dashboard-desktop.png and build/registry-dashboard-mobile.png. An independent code review found no blocking issues.
+
+The updated local service remains running at http://127.0.0.1:8765. Existing history was preserved. No commit or push was performed. There is still no physical sensor input or verified sensing range.
+
+Exact next lesson: run Expected sensors and explain why its sensor count is two at time 0 while its event count is zero. Then extend a registered replay with a first valid measurement and trace recovery through the engine, saved history, and display before designing a simulated streaming-input adapter with an explicit monotonic session clock.
+
+## Sensor registry replay completed — 2026-09-20
+
+Continued the requested next implementation step: expected sensor definitions can now be loaded from a file before replay begins. At the start of this step, local main and cached origin/main pointed to registration milestone 55fa4b6; the only existing working-tree edit was the user's newline-only change in data/timestamped_replay.txt. That edit was preserved.
+
+Implemented:
+
+- Added `loadSensorRegistry()` in cpp/replay.h/.cpp. Each `[sensor_id]` section starts from replay defaults and applies optional overrides using the same six configuration keys as the global config. Blank lines, comments, CRLF, and empty registries are supported. Completed profiles are validated after parsing, so settings can appear in any order.
+- Added `--sensors FILE` to replay mode. The entire registry is loaded and validated before event-log creation, and all expected sensors are registered at session time 0. Invalid IDs, malformed sections/settings, duplicates, and invalid values produce line diagnostics and fail with exit status 1. Unknown reading IDs remain automatically discoverable using global replay settings.
+- Added data/registered_sensors.conf, data/silent_sensors_replay.txt, and `make registered-replay`. The example has no measurements: ticks cause north to become Missing at 1000 ms and south at 1500 ms, with no invented distance, nearby alert, or repeated missing event.
+- Updated help, README, and AGENTS.md with the command, file format, inheritance rules, and current scope.
+
+Verification: the warning-enabled C++17 build and `make registered-replay` succeeded with the expected two missing events and zero rejected records. `make test` passed all C++ checks, ten CLI tests, and eleven service tests. Five new CLI tests cover startup silence, first-reading recovery, unlisted sensor defaults, independent config inheritance across option/section order, invalid registries before CSV creation, and CLI argument validation. Additional scoped parser smoke checks covered CRLF, bad streams, and invalid supplied defaults. Full-suite output is in ignored build/registry-replay-test-results.log.
+
+Current scope: the registry works through the replay CLI and C++ API. Dashboard scenarios still use the existing global configuration and do not load or persist sensor definitions. No service/browser code, stored sessions, or physical inputs were changed. No commit or push was performed.
+
+Exact next step: have the user run `make registered-replay` and inspect the two independent timeout events. Then integrate a registry-backed scenario into the Python service: snapshot the registry with the replay/config, save the effective sensor definitions with the session, and use those definitions in the dashboard to show expected-but-silent sensors from time 0 and apply their individual display settings. Keep existing saved sessions compatible.
+
 ## Sensor registration completed — 2026-09-19
 
 The user asked to continue with the next implementation step. Connected `SensorDefinition` through `Monitor::registerSensor`, which validates the ID/settings, rejects already known IDs without replacing state, and stores a copy of the configuration alongside registration time and live state. Registration uses the current shared session clock and leaves `lastReadingMs` empty until a reading arrives.

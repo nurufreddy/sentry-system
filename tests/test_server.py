@@ -14,7 +14,7 @@ import unittest
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "python"))
-from sentry_server import Application, SCENARIOS, create_server, parse_events
+from sentry_server import Application, CSV_FIELDS, DEFAULT_CONFIG, SCENARIOS, create_server, parse_events
 
 
 class ServerTests(unittest.TestCase):
@@ -61,6 +61,8 @@ class ServerTests(unittest.TestCase):
         self.assertEqual(run["alert_count"], 1)
         self.assertEqual(run["config"]["zone_m"], 6000)
         self.assertEqual(run["duration_ms"], 2700)
+        self.assertEqual(run["sensors"], [])
+        self.assertIsNone(run["registry_hash"])
         missing = next(e for e in run["events"] if e["sensor_id"] == "north" and e["event"] == "SENSOR_MISSING")
         self.assertTrue(missing["alert_active"])
         self.assertEqual(missing["zone"], "UNKNOWN")
@@ -156,11 +158,14 @@ class ServerTests(unittest.TestCase):
     def test_inputs_and_metadata_use_same_snapshot(self):
         replay = Path(self.temporary.name) / "changing.txt"
         config = Path(self.temporary.name) / "changing.conf"
+        registry = Path(self.temporary.name) / "changing-sensors.conf"
         engine = Path(self.temporary.name) / "sentry"
         original_replay = b"0 front 0.8\n200 front 0.7\n"
+        original_registry = b"# Captured registry\r\n[front]\r\nzone_m=0.9\r\nmissing_after_ms=1400\r\n[rear]\r\n"
         original_engine = self.app.engine.read_bytes()
         replay.write_bytes(original_replay)
-        config.write_text("zone_m=1\n")
+        config.write_text("zone_m=0.5\nmissing_after_ms=1700\n")
+        registry.write_bytes(original_registry)
         engine.write_bytes(original_engine)
         engine.chmod(0o700)
         self.app.engine = engine
@@ -169,17 +174,166 @@ class ServerTests(unittest.TestCase):
         def change_originals_then_execute(*args, **kwargs):
             replay.write_text("0 rear 2\n")
             config.write_text("zone_m=2\n")
+            registry.write_text("[replacement]\nzone_m=3\n")
             engine.write_bytes(b"changed during run")
             return execute(*args, **kwargs)
 
-        fixture = {"id": "snapshot", "title": "Snapshot", "replay": str(replay), "config": str(config)}
+        fixture = {"id": "snapshot", "title": "Snapshot", "replay": str(replay),
+                   "config": str(config), "sensors": str(registry)}
         with patch.dict(SCENARIOS, {"snapshot": fixture}), patch("sentry_server.subprocess.run", side_effect=change_originals_then_execute):
             run = self.run_scenario("snapshot")
-        self.assertEqual(run["config"]["zone_m"], 1)
+        expected_config = {**DEFAULT_CONFIG, "zone_m": 0.5, "missing_after_ms": 1700}
+        self.assertEqual(run["config"], expected_config)
+        self.assertEqual(run["sensors"], [
+            {"sensor_id": "front", "registered_at_ms": 0,
+             "config": {**expected_config, "zone_m": 0.9, "missing_after_ms": 1400}},
+            {"sensor_id": "rear", "registered_at_ms": 0, "config": expected_config},
+        ])
+        self.assertEqual(run["registry_hash"], hashlib.sha256(original_registry).hexdigest())
         self.assertEqual(run["source_hash"], hashlib.sha256(original_replay).hexdigest())
         self.assertEqual(run["engine_hash"], hashlib.sha256(original_engine).hexdigest())
         self.assertEqual(run["events"][-1]["event"], "ALERT_STARTED")
         self.assertEqual({e["sensor_id"] for e in run["events"]}, {"front"})
+        self.assertEqual(Application(self.database).store.get(run["id"]), run)
+
+    def test_registered_sensors_survive_history_and_export(self):
+        run = self.run_scenario("registered")
+        expected_sensors = [
+            {"sensor_id": "north", "registered_at_ms": 0, "config": DEFAULT_CONFIG},
+            {"sensor_id": "south", "registered_at_ms": 0,
+             "config": {**DEFAULT_CONFIG, "zone_m": 2.0, "missing_after_ms": 1500}},
+        ]
+        self.assertEqual(run["sensors"], expected_sensors)
+        registry_path = Path(__file__).resolve().parents[1] / SCENARIOS["registered"]["sensors"]
+        self.assertEqual(run["registry_hash"], hashlib.sha256(registry_path.read_bytes()).hexdigest())
+        self.assertEqual(run["duration_ms"], 2000)
+        self.assertEqual(run["event_count"], 2)
+        self.assertEqual(run["alert_count"], 0)
+        self.assertEqual([(event["sensor_id"], event["timestamp_ms"], event["event"])
+                          for event in run["events"]],
+                         [("north", 1000, "SENSOR_MISSING"), ("south", 1500, "SENSOR_MISSING")])
+        self.assertTrue(all(event["distance_m"] is None for event in run["events"]))
+        self.assertEqual(Application(self.database).store.get(run["id"]), run)
+        self.assertEqual(self.request("GET", "/api/runs/" + run["id"])[1], run)
+        self.assertEqual(self.request("GET", "/api/runs")[1]["runs"],
+                         [{key: value for key, value in run.items() if key != "events"}])
+        scenarios = {scenario["id"]: scenario for scenario in self.request("GET", "/api/scenarios")[1]["scenarios"]}
+        self.assertEqual(scenarios["registered"]["sensors"], expected_sensors)
+        self.assertEqual(scenarios["proximity"]["sensors"], [])
+        self.assertEqual(scenarios["long-range"]["sensors"], [])
+        status, content, _ = self.request("GET", "/api/runs/" + run["id"] + "/events.csv")
+        self.assertEqual(status, 200)
+        rows = list(csv.DictReader(io.StringIO(content.decode())))
+        self.assertEqual([(row["sensor_id"], row["timestamp_ms"]) for row in rows],
+                         [("north", "1000"), ("south", "1500")])
+        self.assertTrue(all(row["distance_m"] == "" for row in rows))
+
+    def test_registered_sessions_without_events_are_saved(self):
+        replay = Path(self.temporary.name) / "waiting.txt"
+        fixture = {**SCENARIOS["registered"], "id": "waiting", "replay": str(replay)}
+        with patch.dict(SCENARIOS, {"waiting": fixture}):
+            for text, duration in [("TICK 999\n", 999), ("# No clock ticks or readings yet.\n", 0)]:
+                with self.subTest(duration=duration):
+                    replay.write_text(text)
+                    run = self.run_scenario("waiting")
+                    self.assertEqual(run["events"], [])
+                    self.assertEqual(run["event_count"], 0)
+                    self.assertEqual(run["alert_count"], 0)
+                    self.assertEqual(run["duration_ms"], duration)
+                    self.assertEqual([sensor["sensor_id"] for sensor in run["sensors"]], ["north", "south"])
+                    self.assertEqual(Application(self.database).store.get(run["id"]), run)
+                    status, content, _ = self.request("GET", "/api/runs/" + run["id"] + "/events.csv")
+                    self.assertEqual(status, 200)
+                    reader = csv.DictReader(io.StringIO(content.decode()))
+                    self.assertEqual(reader.fieldnames, CSV_FIELDS)
+                    self.assertEqual(list(reader), [])
+        self.assertEqual(len(self.request("GET", "/api/runs")[1]["runs"]), 2)
+
+    def test_bad_registry_does_not_save_partial_session(self):
+        registry = Path(self.temporary.name) / "invalid-sensors.conf"
+        fixture = {**SCENARIOS["registered"], "id": "bad-registry", "sensors": str(registry)}
+        # First case is an absent file; the rest are malformed complete registries.
+        with patch.dict(SCENARIOS, {"bad-registry": fixture}):
+            for text in [None, "[north]\n[north]\n", "[north]\nzone_m=nan\n",
+                         "[north]\nmissing_after_ms=500\n", "zone_m=2\n[north]\n"]:
+                with self.subTest(registry=text):
+                    if text is not None:
+                        registry.write_text(text)
+                    self.assertEqual(self.request("POST", "/api/runs", {"scenario_id": "bad-registry"})[0], 500)
+                    self.assertEqual(self.request("GET", "/api/runs")[1]["runs"], [])
+        with sqlite3.connect(self.database) as connection:
+            self.assertEqual(connection.execute("SELECT COUNT(*) FROM events").fetchone()[0], 0)
+
+    def test_registered_overrides_and_discovered_sensors_use_correct_settings(self):
+        replay = Path(self.temporary.name) / "mixed.txt"
+        config = Path(self.temporary.name) / "mixed.conf"
+        registry = Path(self.temporary.name) / "mixed-sensors.conf"
+        replay.write_text("0 north 1.8\n0 south 1.8\n0 visitor 1.8\n200 north 1.8\nTICK 1400\n")
+        config.write_text("zone_m=1.5\nmissing_after_ms=1400\n")
+        registry.write_text("[north]\nzone_m=2\nmissing_after_ms=1200\n[south]\n")
+        fixture = {"id": "mixed", "title": "Mixed sensors", "replay": str(replay),
+                   "config": str(config), "sensors": str(registry)}
+        with patch.dict(SCENARIOS, {"mixed": fixture}):
+            run = self.run_scenario("mixed")
+        self.assertEqual([(event["sensor_id"], event["event"]) for event in run["events"][:4]],
+                         [("north", "CHECKING"), ("south", "OUTSIDE"),
+                          ("visitor", "OUTSIDE"), ("north", "ALERT_STARTED")])
+        expected_config = {**DEFAULT_CONFIG, "zone_m": 1.5, "missing_after_ms": 1400}
+        self.assertEqual(run["config"], expected_config)
+        self.assertEqual(run["sensors"], [
+            {"sensor_id": "north", "registered_at_ms": 0,
+             "config": {**expected_config, "zone_m": 2, "missing_after_ms": 1200}},
+            {"sensor_id": "south", "registered_at_ms": 0, "config": expected_config},
+        ])
+        self.assertEqual({event["sensor_id"] for event in run["events"] if event["event"] == "SENSOR_MISSING"},
+                         {"north", "south", "visitor"})
+
+    def test_previous_database_schema_is_migrated_without_losing_history(self):
+        legacy_database = Path(self.temporary.name) / "legacy.sqlite3"
+        old_id = "a" * 32
+        old_config = {**DEFAULT_CONFIG, "zone_m": 2.5}
+        old_event = {
+            "seq": 0, "timestamp_ms": 50, "sensor_id": "original", "event": "OUTSIDE",
+            "distance_m": 3.0, "distance_raw": "3", "validity": "VALID", "health": "HEALTHY",
+            "zone": "OUTSIDE", "alert_active": False, "near_duration_ms": 0, "message": "Saved before registration",
+        }
+        old_metadata = {
+            "id": old_id, "scenario_id": "original-scenario", "title": "Existing session",
+            "created_at": "2026-09-19T10:00:00.000+00:00", "duration_ms": 100,
+            "event_count": 1, "alert_count": 0, "config": old_config,
+            "source_hash": "b" * 64, "engine_hash": "c" * 64,
+        }
+        with sqlite3.connect(legacy_database) as connection:
+            connection.executescript("""
+                CREATE TABLE runs (
+                    id TEXT PRIMARY KEY, scenario_id TEXT NOT NULL, title TEXT NOT NULL,
+                    created_at TEXT NOT NULL, duration_ms INTEGER NOT NULL,
+                    event_count INTEGER NOT NULL, alert_count INTEGER NOT NULL,
+                    config_json TEXT NOT NULL, source_hash TEXT NOT NULL, engine_hash TEXT NOT NULL
+                );
+                CREATE TABLE events (
+                    run_id TEXT NOT NULL REFERENCES runs(id), seq INTEGER NOT NULL,
+                    payload_json TEXT NOT NULL, PRIMARY KEY (run_id, seq)
+                );
+            """)
+            connection.execute("INSERT INTO runs VALUES (?,?,?,?,?,?,?,?,?,?)", (
+                old_id, old_metadata["scenario_id"], old_metadata["title"], old_metadata["created_at"],
+                100, 1, 0, json.dumps(old_config), old_metadata["source_hash"], old_metadata["engine_hash"],
+            ))
+            connection.execute("INSERT INTO events VALUES (?,?,?)", (old_id, 0, json.dumps(old_event)))
+        migrated = Application(legacy_database)
+        expected = {**old_metadata, "sensors": [], "registry_hash": None, "events": [old_event]}
+        self.assertEqual(migrated.store.get(old_id), expected)
+        self.assertEqual(Application(legacy_database).store.get(old_id), expected)
+        self.app.store = migrated.store
+        self.assertEqual(self.request("GET", "/api/runs/" + old_id)[1], expected)
+        self.assertEqual(self.request("GET", "/api/runs")[1]["runs"],
+                         [{key: value for key, value in expected.items() if key != "events"}])
+        new_run = self.run_scenario("registered")
+        restarted = Application(legacy_database)
+        self.assertEqual(restarted.store.get(old_id), expected)
+        self.assertEqual(restarted.store.get(new_run["id"]), new_run)
+        self.assertEqual(len(restarted.store.list_runs()), 2)
 
 
 if __name__ == "__main__":

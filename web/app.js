@@ -16,15 +16,21 @@ async function api(path, options = {}) {
   return result;
 }
 function scenario() { return state.scenarios.find((item) => item.id === state.selectedScenario); }
+function sensorConfig(id) {
+  return state.run.sensors?.find((sensor) => sensor.sensor_id === id)?.config ?? state.run.config;
+}
 function renderScenarioConfig() {
   const selected = scenario();
   if (!selected) return;
   const config = selected.config;
-  $('scenario-config').innerHTML = `<dt>Monitoring zone</dt><dd>&lt; ${distance(config.zone_m)}</dd><dt>Alert duration</dt><dd>${seconds(config.required_duration_ms)}</dd><dt>Missing after</dt><dd>${seconds(config.missing_after_ms)}</dd>`;
+  const definitions = selected.sensors ?? [];
+  $('scenario-config').innerHTML = definitions.length
+    ? definitions.map((sensor) => `<dt>${escapeHtml(sensor.sensor_id)} boundary</dt><dd>&lt; ${distance(sensor.config.zone_m)}</dd><dt>${escapeHtml(sensor.sensor_id)} missing after</dt><dd>${seconds(sensor.config.missing_after_ms)}</dd>`).join('')
+    : `<dt>Monitoring zone</dt><dd>&lt; ${distance(config.zone_m)}</dd><dt>Alert duration</dt><dd>${seconds(config.required_duration_ms)}</dd><dt>Missing after</dt><dd>${seconds(config.missing_after_ms)}</dd>`;
   $('run').disabled = state.busy;
 }
 function renderScenarios() {
-  $('scenarios').innerHTML = state.scenarios.map((item) => `<label class="scenario-option"><input type="radio" name="scenario" value="${escapeHtml(item.id)}" ${item.id === state.selectedScenario ? 'checked' : ''}><span>${escapeHtml(item.title)}<small>${item.id === 'long-range' ? '6 km zone · North + South' : '1 m zone · Front + Rear'}</small></span></label>`).join('');
+  $('scenarios').innerHTML = state.scenarios.map((item) => `<label class="scenario-option"><input type="radio" name="scenario" value="${escapeHtml(item.id)}" ${item.id === state.selectedScenario ? 'checked' : ''}><span>${escapeHtml(item.title)}<small>${item.sensors?.length ? `${item.sensors.length} expected sensors · Defined before readings` : item.id === 'long-range' ? '6 km zone · North + South' : '1 m zone · Front + Rear'}</small></span></label>`).join('');
   $('scenarios').querySelectorAll('input').forEach((input) => input.addEventListener('change', () => {
     state.selectedScenario = input.value;
     renderScenarioConfig();
@@ -42,6 +48,12 @@ function renderSessions() {
 function getSnapshot() {
   const sensors = new Map();
   if (!state.run) return sensors;
+  // Definitions establish expectations, not observations or generated events.
+  for (const definition of state.run.sensors ?? []) {
+    if (definition.registered_at_ms > state.cursor) continue;
+    sensors.set(definition.sensor_id, {sensor_id: definition.sensor_id, health: 'UNKNOWN', zone: 'UNKNOWN',
+      validity: 'UNKNOWN', alert_active: false, lastDistance: null, lastReadingMs: null});
+  }
   for (const event of state.run.events) {
     if (event.timestamp_ms > state.cursor || event.event === 'INPUT_REJECTED') continue;
     const previous = sensors.get(event.sensor_id);
@@ -53,12 +65,17 @@ function getSnapshot() {
   // This changes display freshness only; alerts and health transitions stay engine-owned.
   for (const sensor of sensors.values()) {
     sensor.stale = sensor.lastReadingMs != null &&
-      state.cursor - sensor.lastReadingMs > state.run.config.max_sample_gap_ms;
+      state.cursor - sensor.lastReadingMs > sensorConfig(sensor.sensor_id).max_sample_gap_ms;
     if (sensor.stale) sensor.zone = 'UNKNOWN';
   }
   return sensors;
 }
-function sensorIds() { return state.run ? [...new Set(state.run.events.map((event) => event.sensor_id))] : []; }
+function sensorIds() {
+  return state.run ? [...new Set([
+    ...(state.run.sensors ?? []).map((sensor) => sensor.sensor_id),
+    ...state.run.events.filter((event) => event.event !== 'INPUT_REJECTED').map((event) => event.sensor_id),
+  ])] : [];
+}
 function renderSensors(snapshot) {
   $('sensor-total').textContent = snapshot.size;
   const allIds = sensorIds();
@@ -66,7 +83,11 @@ function renderSensors(snapshot) {
     const colorClass = "color-" + (allIds.indexOf(id) % colors.length);
     const fresh = event.health === 'HEALTHY' && event.validity === 'VALID' && !event.stale;
     const label = event.health === 'HEALTHY' && event.stale ? 'STALE' : event.health;
-    return `<button class="sensor-card ${state.sensorFilter === id ? 'selected' : ''}" data-sensor="${escapeHtml(id)}" aria-label="Filter events for ${escapeHtml(id)}"><span class="sensor-name"><span class="sensor-icon ${colorClass}">◈</span>${escapeHtml(id)}<span class="health-label health-${label.toLowerCase()}">${escapeHtml(label)}</span></span><span class="sensor-meta"><span>ZONE ${escapeHtml(event.zone)}</span><span class="${event.alert_active ? 'alert-on' : ''}">ALERT ${event.alert_active ? 'ACTIVE' : 'CLEAR'}</span></span><span class="sensor-distance">${distance(event.lastDistance)}<small>${fresh ? 'LATEST MEASUREMENT' : 'LAST READING · NOT CURRENT'}</small></span></button>`;
+    const readingLabel = event.lastReadingMs == null
+      ? (event.health === 'UNKNOWN' ? 'AWAITING FIRST READING' : 'NO READINGS RECEIVED')
+      : fresh ? 'LATEST MEASUREMENT' : 'LAST READING · NOT CURRENT';
+    const config = sensorConfig(id);
+    return `<button class="sensor-card ${state.sensorFilter === id ? 'selected' : ''}" data-sensor="${escapeHtml(id)}" aria-label="Inspect sensor ${escapeHtml(id)}"><span class="sensor-name"><span class="sensor-icon ${colorClass}">◈</span>${escapeHtml(id)}<span class="health-label health-${label.toLowerCase()}">${escapeHtml(label)}</span></span><span class="sensor-meta"><span>ZONE ${escapeHtml(event.zone)}</span><span class="${event.alert_active ? 'alert-on' : ''}">ALERT ${event.alert_active ? 'ACTIVE' : 'CLEAR'}</span></span><span class="sensor-distance">${distance(event.lastDistance)}<small>${readingLabel}</small></span><span class="sensor-settings"><span>Boundary &lt; ${distance(config.zone_m)}</span><span>Missing after ${seconds(config.missing_after_ms)}</span><span>Alert after ${seconds(config.required_duration_ms)}</span><span>Sample gap ${seconds(config.max_sample_gap_ms)}</span></span></button>`;
   }).join('') : '<div class="empty-sensors">No sensor observations at this playback position.</div>';
   $('sensors').querySelectorAll('button').forEach((button) => button.addEventListener('click', () => {
     state.sensorFilter = state.sensorFilter === button.dataset.sensor ? 'all' : button.dataset.sensor;
@@ -80,34 +101,55 @@ function renderChart() {
   const height = 250, left = 54, right = 20, top = 20, bottom = 30;
   const innerWidth = width - left - right, innerHeight = height - top - bottom;
   const duration = Math.max(1, state.run.duration_ms);
-  const maxDistance = state.run.config.max_distance_m;
+  const allIds = sensorIds();
+  const ids = state.sensorFilter === 'all' ? allIds : allIds.filter((id) => id === state.sensorFilter);
+  const maxDistance = Math.max(...(ids.length ? ids.map((id) => sensorConfig(id).max_distance_m) : [state.run.config.max_distance_m]));
   const x = (time) => left + time / duration * innerWidth;
   const y = (value) => top + (1 - Math.max(0, Math.min(maxDistance, value)) / maxDistance) * innerHeight;
-  const ids = sensorIds();
-  $('legend').innerHTML = ids.map((id, index) => `<span class="legend-item"><span class="legend-dot color-${index % colors.length}"></span>${escapeHtml(id)}</span>`).join('');
-  let svg = `<svg viewBox="0 0 ${width} ${height}" role="img" aria-label="Sensor distance versus session time"><title>Recorded distance samples by sensor</title><desc>Samples are shown up to the playback position. Green shading marks the monitoring zone. Lines break at invalid samples and long gaps.</desc>`;
-  const zoneY = y(state.run.config.zone_m);
-  svg += `<rect x="${left}" y="${zoneY}" width="${innerWidth}" height="${top + innerHeight - zoneY}" fill="#bce88b09"/>`;
+  $('legend').innerHTML = ids.map((id) => `<span class="legend-item"><span class="legend-dot color-${allIds.indexOf(id) % colors.length}"></span>${escapeHtml(id)} · &lt; ${distance(sensorConfig(id).zone_m)}</span>`).join('');
+  const zones = new Map();
+  for (const id of ids) {
+    const zone = sensorConfig(id).zone_m;
+    if (!zones.has(zone)) zones.set(zone, []);
+    zones.get(zone).push(id);
+  }
+  if (!zones.size) zones.set(state.run.config.zone_m, []);
+  const sharedZone = zones.size === 1;
+  $('zone-note').textContent = sharedZone ? 'Shaded area is inside the monitoring zone' : 'Dashed lines mark sensor boundaries. Select a sensor to shade its zone.';
+  $('zone-key').classList.toggle('multiple', !sharedZone);
+  let svg = `<svg viewBox="0 0 ${width} ${height}" role="img" aria-label="Sensor distance versus session time"><title>Recorded distance samples by sensor</title><desc>Samples are shown up to the playback position. Dashed lines mark configured boundaries. Lines break at invalid samples and each sensor's maximum sample gap.</desc>`;
+  if (sharedZone) {
+    const zoneY = y(zones.keys().next().value);
+    svg += `<rect x="${left}" y="${zoneY}" width="${innerWidth}" height="${top + innerHeight - zoneY}" fill="#bce88b09"/>`;
+  }
   for (let index = 0; index <= 4; index++) {
     const value = maxDistance * index / 4;
     const ypos = y(value), xpos = left + innerWidth * index / 4;
     svg += `<line x1="${left}" x2="${width-right}" y1="${ypos}" y2="${ypos}" stroke="#29383f" stroke-dasharray="2 5"/><text x="${left-12}" y="${ypos+3}" fill="#8298a3" font-size="9" font-family="monospace" text-anchor="end">${maxDistance >= 1000 ? (value/1000).toFixed(1)+'k' : value.toFixed(1)}</text><line x1="${xpos}" x2="${xpos}" y1="${top}" y2="${top+innerHeight}" stroke="#233138"/><text x="${xpos}" y="${height-8}" fill="#8298a3" font-size="9" font-family="monospace" text-anchor="middle">${(duration*index/4000).toFixed(2)}s</text>`;
   }
-  svg += `<line x1="${left}" x2="${width-right}" y1="${zoneY}" y2="${zoneY}" stroke="#bce88b65" stroke-dasharray="5 5"/><text x="${width-right-5}" y="${zoneY-7}" fill="#a6ca86" font-size="8" font-family="monospace" text-anchor="end">ZONE ${escapeHtml(distance(state.run.config.zone_m))}</text><text x="${left}" y="10" fill="#8298a3" font-size="8" font-family="monospace">DISTANCE / m</text>`;
-  ids.forEach((id, index) => {
-    const color = colors[index % colors.length];
+  for (const [zone, zoneIds] of zones) {
+    const zoneY = y(zone);
+    const color = sharedZone ? colors[0] : colors[allIds.indexOf(zoneIds[0]) % colors.length];
+    svg += `<line class="zone-boundary" x1="${left}" x2="${width-right}" y1="${zoneY}" y2="${zoneY}" stroke="${color}" opacity=".5" stroke-dasharray="5 5"><title>${escapeHtml(zoneIds.join(', '))} boundary: ${distance(zone)}</title></line><text x="${width-right-5}" y="${zoneY-7}" fill="${color}" font-size="8" font-family="monospace" text-anchor="end">ZONE ${distance(zone)}</text>`;
+  }
+  svg += `<text x="${left}" y="10" fill="#8298a3" font-size="8" font-family="monospace">DISTANCE / m</text>`;
+  let sampleCount = 0;
+  ids.forEach((id) => {
+    const color = colors[allIds.indexOf(id) % colors.length];
     let previous = null;
     for (const event of state.run.events) {
       if (event.sensor_id !== id || event.timestamp_ms > state.cursor || ['INPUT_REJECTED','SENSOR_RECOVERED'].includes(event.event)) continue;
       if (event.validity !== 'VALID' || event.distance_m == null) { previous = null; continue; }
       const xpos = x(event.timestamp_ms), ypos = y(event.distance_m);
-      if (previous && event.timestamp_ms - previous.timestamp_ms <= state.run.config.max_sample_gap_ms) {
+      if (previous && event.timestamp_ms - previous.timestamp_ms <= sensorConfig(id).max_sample_gap_ms) {
         svg += `<line x1="${x(previous.timestamp_ms)}" y1="${y(previous.distance_m)}" x2="${xpos}" y2="${ypos}" stroke="${color}" stroke-width="1.7"/>`;
       }
       svg += `<circle cx="${xpos}" cy="${ypos}" r="3.4" fill="#152126" stroke="${color}" stroke-width="1.7"><title>${escapeHtml(id)} · ${seconds(event.timestamp_ms)} · ${distance(event.distance_m)}</title></circle>`;
+      sampleCount++;
       previous = event;
     }
   });
+  if (!sampleCount) svg += `<text x="${left + innerWidth / 2}" y="${top + innerHeight / 3}" fill="#8298a3" font-size="11" text-anchor="middle">No distance readings at this time</text>`;
   const cursorX = x(state.cursor);
   svg += `<line x1="${cursorX}" x2="${cursorX}" y1="${top}" y2="${top+innerHeight}" stroke="#e5eef1" opacity=".35"/><path d="M ${cursorX-3} ${top-5} L ${cursorX+3} ${top-5} L ${cursorX} ${top}" fill="#e5eef1"/></svg>`;
   $('chart').innerHTML = svg;
@@ -144,13 +186,13 @@ function render() {
 function selectRun(run, autoplay = false) {
   state.run = run;
   state.cursor = autoplay ? 0 : run.duration_ms;
-  state.playing = autoplay;
+  state.playing = autoplay && run.duration_ms > 0;
   state.lastFrame = 0;
   state.sensorFilter = 'all';
   state.eventFilter = 'all';
   $('event-filter').value = 'all';
   $('sensor-filter').innerHTML = '<option value="all">All sensors</option>' + sensorIds().map((id) => `<option value="${escapeHtml(id)}">${escapeHtml(id)}</option>`).join('');
-  $('timeline').disabled = false;
+  $('timeline').disabled = run.duration_ms === 0;
   $('timeline').max = run.duration_ms || 1;
   $('play').disabled = run.duration_ms === 0;
   $('export').href = `/api/runs/${run.id}/events.csv`;

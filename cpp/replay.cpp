@@ -34,6 +34,22 @@ double number(const std::string& text) {
     return value;
 }
 
+void applyConfigSetting(MonitorConfig& config, const std::string& line,
+                        std::set<std::string>& seen) {
+    const auto separator = line.find('=');
+    if (separator == std::string::npos) throw std::invalid_argument("Expected key=value");
+    const auto key = trim(line.substr(0, separator));
+    const auto value = trim(line.substr(separator + 1));
+    if (!seen.insert(key).second) throw std::invalid_argument("Duplicate key: " + key);
+    if (key == "min_distance_m") config.minDistanceMeters = number(value);
+    else if (key == "max_distance_m") config.maxDistanceMeters = number(value);
+    else if (key == "zone_m") config.zoneMeters = number(value);
+    else if (key == "required_duration_ms") config.requiredDurationMs = integer(value);
+    else if (key == "max_sample_gap_ms") config.maxSampleGapMs = integer(value);
+    else if (key == "missing_after_ms") config.missingAfterMs = integer(value);
+    else throw std::invalid_argument("Unknown key: " + key);
+}
+
 std::string csvQuote(const std::string& text) {
     std::string result = "\"";
     for (char c : text) {
@@ -54,18 +70,7 @@ MonitorConfig loadConfig(std::istream& input) {
         line = trim(line.substr(0, line.find('#')));
         if (line.empty()) continue;
         try {
-            const auto separator = line.find('=');
-            if (separator == std::string::npos) throw std::invalid_argument("Expected key=value");
-            const auto key = trim(line.substr(0, separator));
-            const auto value = trim(line.substr(separator + 1));
-            if (!seen.insert(key).second) throw std::invalid_argument("Duplicate key: " + key);
-            if (key == "min_distance_m") config.minDistanceMeters = number(value);
-            else if (key == "max_distance_m") config.maxDistanceMeters = number(value);
-            else if (key == "zone_m") config.zoneMeters = number(value);
-            else if (key == "required_duration_ms") config.requiredDurationMs = integer(value);
-            else if (key == "max_sample_gap_ms") config.maxSampleGapMs = integer(value);
-            else if (key == "missing_after_ms") config.missingAfterMs = integer(value);
-            else throw std::invalid_argument("Unknown key: " + key);
+            applyConfigSetting(config, line, seen);
         } catch (const std::exception& error) {
             throw std::invalid_argument("Config line " + std::to_string(lineNumber) + ": " + error.what());
         }
@@ -73,6 +78,57 @@ MonitorConfig loadConfig(std::istream& input) {
     if (input.bad()) throw std::runtime_error("Failed to read configuration");
     Monitor checked(config); // Validate relationships as well as individual values.
     return config;
+}
+
+std::vector<SensorDefinition> loadSensorRegistry(std::istream& input, MonitorConfig defaults) {
+    try {
+        Monitor checked(defaults);
+    } catch (const std::exception& error) {
+        throw std::invalid_argument("Sensor registry line 0: Invalid defaults: " + std::string(error.what()));
+    }
+
+    std::vector<SensorDefinition> definitions;
+    std::vector<std::size_t> sectionLines;
+    std::set<std::string> sensorIds;
+    std::set<std::string> seenKeys;
+    std::string line;
+    std::size_t lineNumber = 0;
+    while (std::getline(input, line)) {
+        ++lineNumber;
+        line = trim(line.substr(0, line.find('#')));
+        if (line.empty()) continue;
+        try {
+            if (line.front() == '[') {
+                if (line.back() != ']') throw std::invalid_argument("Expected [sensor_id] section header");
+                const auto id = line.substr(1, line.size() - 2);
+                if (!validSensorId(id)) {
+                    throw std::invalid_argument("Invalid sensor ID (use 1-64 letters, digits, _ or -)");
+                }
+                if (!sensorIds.insert(id).second) throw std::invalid_argument("Duplicate sensor ID: " + id);
+                definitions.push_back({id, defaults});
+                sectionLines.push_back(lineNumber);
+                seenKeys.clear();
+            } else {
+                if (definitions.empty()) throw std::invalid_argument("Expected [sensor_id] before settings");
+                applyConfigSetting(definitions.back().config, line, seenKeys);
+            }
+        } catch (const std::exception& error) {
+            throw std::invalid_argument("Sensor registry line " + std::to_string(lineNumber) + ": " + error.what());
+        }
+    }
+    if (input.bad()) {
+        throw std::runtime_error("Sensor registry line " + std::to_string(lineNumber + 1) + ": Failed to read registry");
+    }
+    // Check completed sections so valid overrides need not be written in a particular order.
+    for (std::size_t i = 0; i < definitions.size(); ++i) {
+        try {
+            Monitor checked(definitions[i].config);
+        } catch (const std::exception& error) {
+            throw std::invalid_argument("Sensor registry line " + std::to_string(sectionLines[i]) +
+                                        ": Sensor " + definitions[i].sensorId + ": " + error.what());
+        }
+    }
+    return definitions;
 }
 
 std::optional<ReplayRecord> parseReplayLine(const std::string& original) {

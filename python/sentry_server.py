@@ -38,9 +38,28 @@ SCENARIOS = {
         "description": "North and south sensors, a 6 km zone, and an interruption during an alert.",
         "replay": "data/long_range_replay.txt", "config": "data/long_range_sim.conf",
     },
+    "registered": {
+        "id": "registered", "title": "Expected sensors",
+        "description": "Two registered sensors send no readings. North becomes missing at 1 s; south at 1.5 s.",
+        "replay": "data/silent_sensors_replay.txt", "config": None,
+        "sensors": "data/registered_sensors.conf",
+    },
 }
 CSV_FIELDS = ["timestamp_ms", "sensor_id", "event", "distance_m", "validity", "health",
               "zone", "alert_active", "near_duration_ms", "message"]
+
+
+def config_value(key, value):
+    if key not in DEFAULT_CONFIG:
+        raise ValueError("Unknown configuration key: " + key)
+    if key.endswith("_ms"):
+        return int(value)
+    # std::stod in the C++ parser also accepts hexadecimal floating-point values.
+    value = value.strip()
+    try:
+        return float.fromhex(value) if value.lstrip("+-").lower().startswith("0x") else float(value)
+    except OverflowError as error:
+        raise ValueError("Configuration number is out of range") from error
 
 
 def scenario_config(scenario, config_text=None):
@@ -49,18 +68,55 @@ def scenario_config(scenario, config_text=None):
     if scenario["config"]:
         if config_text is None:
             config_text = (ROOT / scenario["config"]).read_text()
-        for line in config_text.splitlines():
+        for line in config_text.split("\n"):
             line = line.split("#", 1)[0].strip()
             if line:
                 key, value = line.split("=", 1)
                 key = key.strip()
-                config[key] = int(value) if key.endswith("_ms") else float(value)
+                config[key] = config_value(key, value)
     return config
 
 
+def sensor_definitions(registry_text, defaults):
+    """Describe registry settings; the C++ engine validates them before a run is saved."""
+    definitions = []
+    sensor_ids = set()
+    seen_keys = set()
+    # Match std::getline: other Unicode separators may occur inside comments.
+    for line in registry_text.split("\n"):
+        line = line.split("#", 1)[0].strip()
+        if not line:
+            continue
+        if line.startswith("["):
+            if not re.fullmatch(r"\[[A-Za-z0-9_-]{1,64}\]", line):
+                raise ValueError("Invalid sensor registry section")
+            sensor_id = line[1:-1]
+            if sensor_id in sensor_ids:
+                raise ValueError("Duplicate sensor ID: " + sensor_id)
+            sensor_ids.add(sensor_id)
+            definitions.append({"sensor_id": sensor_id, "registered_at_ms": 0, "config": defaults.copy()})
+            seen_keys = set()
+        else:
+            if not definitions:
+                raise ValueError("Expected [sensor_id] before settings")
+            key, value = line.split("=", 1)
+            key = key.strip()
+            if key in seen_keys:
+                raise ValueError("Duplicate configuration key: " + key)
+            seen_keys.add(key)
+            definitions[-1]["config"][key] = config_value(key, value)
+    return definitions
+
+
 def public_scenarios():
-    return [{"id": s["id"], "title": s["title"], "description": s["description"],
-             "config": scenario_config(s)} for s in SCENARIOS.values()]
+    scenarios = []
+    for scenario in SCENARIOS.values():
+        config = scenario_config(scenario)
+        registry_text = (ROOT / scenario["sensors"]).read_text() if scenario.get("sensors") else ""
+        scenarios.append({"id": scenario["id"], "title": scenario["title"],
+                          "description": scenario["description"], "config": config,
+                          "sensors": sensor_definitions(registry_text, config)})
+    return scenarios
 
 
 def parse_events(text):
@@ -78,8 +134,6 @@ def parse_events(text):
             "zone": row["zone"], "alert_active": row["alert_active"] == "true",
             "near_duration_ms": int(row["near_duration_ms"]), "message": row["message"],
         })
-    if not events:
-        raise RuntimeError("The replay produced no events")
     return events
 
 
@@ -95,13 +149,20 @@ class Store:
                     created_at TEXT NOT NULL, duration_ms INTEGER NOT NULL,
                     event_count INTEGER NOT NULL, alert_count INTEGER NOT NULL,
                     config_json TEXT NOT NULL, source_hash TEXT NOT NULL,
-                    engine_hash TEXT NOT NULL
+                    engine_hash TEXT NOT NULL, sensors_json TEXT NOT NULL DEFAULT '[]',
+                    registry_hash TEXT
                 );
                 CREATE TABLE IF NOT EXISTS events (
                     run_id TEXT NOT NULL REFERENCES runs(id), seq INTEGER NOT NULL,
                     payload_json TEXT NOT NULL, PRIMARY KEY (run_id, seq)
                 );
             """)
+            # Preserve history created before registered sensors were stored.
+            columns = {row["name"] for row in connection.execute("PRAGMA table_info(runs)")}
+            if "sensors_json" not in columns:
+                connection.execute("ALTER TABLE runs ADD COLUMN sensors_json TEXT NOT NULL DEFAULT '[]'")
+            if "registry_hash" not in columns:
+                connection.execute("ALTER TABLE runs ADD COLUMN registry_hash TEXT")
             connection.commit()
         finally:
             connection.close()
@@ -116,16 +177,21 @@ class Store:
     def metadata(row):
         result = dict(row)
         result["config"] = json.loads(result.pop("config_json"))
+        result["sensors"] = json.loads(result.pop("sensors_json"))
         return result
 
     def save(self, metadata, events):
         connection = self.connect()
         try:
             with connection:
-                connection.execute("INSERT INTO runs VALUES (?,?,?,?,?,?,?,?,?,?)", (
+                connection.execute("""INSERT INTO runs (
+                    id, scenario_id, title, created_at, duration_ms, event_count, alert_count,
+                    config_json, source_hash, engine_hash, sensors_json, registry_hash
+                ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)""", (
                     metadata["id"], metadata["scenario_id"], metadata["title"], metadata["created_at"],
                     metadata["duration_ms"], len(events), metadata["alert_count"],
                     json.dumps(metadata["config"]), metadata["source_hash"], metadata["engine_hash"],
+                    json.dumps(metadata.get("sensors", [])), metadata.get("registry_hash"),
                 ))
                 connection.executemany("INSERT INTO events VALUES (?,?,?)", [
                     (metadata["id"], e["seq"], json.dumps(e, allow_nan=False)) for e in events
@@ -167,6 +233,7 @@ class Application:
             raise RuntimeError("C++ engine is missing. Run make first.")
         replay_bytes = (ROOT / scenario["replay"]).read_bytes()
         config_text = (ROOT / scenario["config"]).read_text() if scenario["config"] else None
+        registry_bytes = (ROOT / scenario["sensors"]).read_bytes() if scenario.get("sensors") else None
         engine_bytes = self.engine.read_bytes()
         with tempfile.TemporaryDirectory(prefix="sentry-run-") as directory:
             run_directory = Path(directory)
@@ -181,24 +248,31 @@ class Application:
                 config_path = run_directory / "monitor.conf"
                 config_path.write_text(config_text)
                 command += ["--config", str(config_path)]
+            if registry_bytes is not None:
+                registry_path = run_directory / "sensors.conf"
+                registry_path.write_bytes(registry_bytes)
+                command += ["--sensors", str(registry_path)]
             result = subprocess.run(command, cwd=ROOT, capture_output=True, text=True, timeout=10)
             if result.returncode:
                 raise RuntimeError("C++ replay failed: " + (result.stderr.strip() or result.stdout.strip())[:1000])
             events = parse_events(event_path.read_text())
         config = scenario_config(scenario, config_text)
+        sensors = sensor_definitions(registry_bytes.decode(), config) if registry_bytes is not None else []
         # A final TICK may emit no new events, but still belongs to the session.
         timestamps = []
-        for line in replay_bytes.decode().splitlines():
+        for line in replay_bytes.decode().split("\n"):
             fields = line.split("#", 1)[0].split()
             if fields:
                 timestamps.append(int(fields[1] if fields[0] == "TICK" else fields[0]))
         metadata = {
             "id": uuid.uuid4().hex, "scenario_id": scenario_id, "title": scenario["title"],
             "created_at": datetime.now(timezone.utc).isoformat(timespec="milliseconds"),
-            "duration_ms": max(timestamps),
+            "duration_ms": max(timestamps, default=0),
             "event_count": len(events),
             "alert_count": sum(event["event"] == "ALERT_STARTED" for event in events),
             "config": config,
+            "sensors": sensors,
+            "registry_hash": hashlib.sha256(registry_bytes).hexdigest() if registry_bytes is not None else None,
             "source_hash": hashlib.sha256(replay_bytes).hexdigest(),
             "engine_hash": hashlib.sha256(engine_bytes).hexdigest(),
         }

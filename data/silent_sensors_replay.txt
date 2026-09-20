@@ -1,0 +1,6 @@
+# No measurements: advance time to check the expected sensors' health.
+TICK 999
+TICK 1000
+TICK 1499
+TICK 1500
+TICK 2000

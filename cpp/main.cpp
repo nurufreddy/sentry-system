@@ -8,6 +8,7 @@
 #include <limits>
 #include <stdexcept>
 #include <string>
+#include <vector>
 
 using std::cin;
 using std::cout;
@@ -20,8 +21,9 @@ void usage() {
     cout << "Usage:\n"
          << "  sentry                         Legacy distance input on stdin\n"
          << "  sentry --test                  Run all automated checks\n"
-         << "  sentry --replay FILE [--config FILE] [--events NEW_CSV]\n"
+         << "  sentry --replay FILE [--config FILE] [--sensors FILE] [--events NEW_CSV]\n"
          << "\nReplay rows: timestamp_ms sensor_id distance_m, or TICK timestamp_ms.\n"
+         << "Sensor registry: [sensor_id] sections with optional key=value settings.\n"
          << "Timestamps use a shared simulated session clock, not calendar time.\n";
 }
 
@@ -49,7 +51,8 @@ int runLegacy() {
     return 0;
 }
 
-int runReplay(const string& replayPath, const string& configPath, const string& eventsPath) {
+int runReplay(const string& replayPath, const string& configPath,
+              const string& sensorsPath, const string& eventsPath) {
     MonitorConfig config;
     if (!configPath.empty()) {
         std::ifstream file(configPath);
@@ -57,6 +60,14 @@ int runReplay(const string& replayPath, const string& configPath, const string& 
         config = loadConfig(file);
     }
     Monitor monitor(config);
+    std::vector<SensorDefinition> sensors;
+    if (!sensorsPath.empty()) {
+        std::ifstream file(sensorsPath);
+        if (!file) throw std::runtime_error("Cannot open sensor registry: " + sensorsPath);
+        // Validate the entire registry before processing readings or creating a log.
+        sensors = loadSensorRegistry(file, config);
+        for (const auto& sensor : sensors) monitor.registerSensor(sensor);
+    }
     std::ifstream input(replayPath);
     if (!input) throw std::runtime_error("Cannot open replay: " + replayPath);
     std::ofstream log;
@@ -68,10 +79,18 @@ int runReplay(const string& replayPath, const string& configPath, const string& 
         if (!log) throw std::runtime_error("Cannot create event file: " + eventsPath);
         writeEventHeader(log);
     }
-    cout << "Timestamped simulation: range " << config.minDistanceMeters << ".."
+    cout << (sensorsPath.empty() ? "Timestamped simulation: range " : "Replay default settings: range ")
+         << config.minDistanceMeters << ".."
          << config.maxDistanceMeters << " m, zone < " << config.zoneMeters
          << " m, required duration " << config.requiredDurationMs << " ms.\n";
     cout << "Simulation settings do not establish hardware range.\n";
+    if (!sensorsPath.empty()) {
+        cout << "Expected sensors registered at 0 ms: " << sensors.size() << ".\n";
+        for (const auto& sensor : sensors) {
+            cout << "  " << sensor.sensorId << ": zone < " << sensor.config.zoneMeters
+                 << " m, missing after " << sensor.config.missingAfterMs << " ms.\n";
+        }
+    }
     string line;
     std::size_t lineNumber = 0;
     std::size_t rejected = 0;
@@ -120,12 +139,13 @@ int main(int argc, char* argv[]) {
             usage();
             return 0;
         }
-        string replayPath, configPath, eventsPath;
+        string replayPath, configPath, sensorsPath, eventsPath;
         for (int i = 1; i < argc; ++i) {
             const string option = argv[i];
             string* destination = nullptr;
             if (option == "--replay") destination = &replayPath;
             else if (option == "--config") destination = &configPath;
+            else if (option == "--sensors") destination = &sensorsPath;
             else if (option == "--events") destination = &eventsPath;
             else throw std::invalid_argument("Unknown option: " + option);
             if (!destination->empty() || i + 1 >= argc) {
@@ -136,8 +156,8 @@ int main(int argc, char* argv[]) {
                 throw std::invalid_argument("Missing value: " + option);
             }
         }
-        if (replayPath.empty()) throw std::invalid_argument("--config and --events require --replay");
-        return runReplay(replayPath, configPath, eventsPath);
+        if (replayPath.empty()) throw std::invalid_argument("--config, --sensors and --events require --replay");
+        return runReplay(replayPath, configPath, sensorsPath, eventsPath);
     } catch (const std::exception& error) {
         std::cerr << "Error: " << error.what() << '\n';
         return 1;

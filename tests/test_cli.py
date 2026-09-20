@@ -86,6 +86,133 @@ class CommandLineTests(unittest.TestCase):
             self.assertEqual(result.returncode, 1)
             self.assertFalse(log.exists())
 
+    def test_registered_sensors_can_go_missing_without_any_readings(self):
+        with tempfile.TemporaryDirectory() as directory:
+            registry = Path(directory) / "sensors.conf"
+            registry.write_text("# Expected sensors at session time zero\n"
+                                "[north]\n\n[south] # Faster timeout\n"
+                                "missing_after_ms=600\n")
+            replay = Path(directory) / "silent.txt"
+            replay.write_text("TICK 599\nTICK 600\nTICK 999\nTICK 1000\nTICK 1500\n")
+            log = Path(directory) / "events.csv"
+            result = self.run_cli("--replay", replay, "--sensors", registry, "--events", log)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            rows = list(csv.DictReader(io.StringIO(log.read_text())))
+            self.assertEqual([(row["sensor_id"], row["timestamp_ms"], row["event"])
+                              for row in rows],
+                             [("south", "600", "SENSOR_MISSING"),
+                              ("north", "1000", "SENSOR_MISSING")])
+            for row in rows:
+                self.assertEqual(row["distance_m"], "")
+                self.assertEqual(row["validity"], "UNKNOWN")
+                self.assertEqual(row["health"], "MISSING")
+                self.assertEqual(row["zone"], "UNKNOWN")
+                self.assertEqual(row["alert_active"], "false")
+
+    def test_registered_first_reading_recovers_and_unlisted_sensors_use_defaults(self):
+        with tempfile.TemporaryDirectory() as directory:
+            registry = Path(directory) / "sensors.conf"
+            registry.write_text("[north]\nmax_distance_m=100\nzone_m=10\n")
+            replay = Path(directory) / "recovery.txt"
+            replay.write_text("TICK 1000\n1100 north 20\n1100 visitor 20\n1200 visitor 2\n")
+            log = Path(directory) / "events.csv"
+            result = self.run_cli("--sensors", registry, "--replay", replay, "--events", log)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            rows = list(csv.DictReader(io.StringIO(log.read_text())))
+            self.assertEqual([(row["sensor_id"], row["timestamp_ms"], row["event"])
+                              for row in rows],
+                             [("north", "1000", "SENSOR_MISSING"),
+                              ("north", "1100", "SENSOR_RECOVERED"),
+                              ("north", "1100", "OUTSIDE"),
+                              ("visitor", "1100", "SENSOR_ERROR"),
+                              ("visitor", "1200", "SENSOR_RECOVERED"),
+                              ("visitor", "1200", "OUTSIDE")])
+            self.assertEqual(rows[1]["distance_m"], "20")
+            self.assertEqual(rows[1]["health"], "HEALTHY")
+            self.assertEqual(rows[3]["validity"], "OUT_OF_RANGE")
+
+    def test_registry_inherits_run_config_independently_of_option_and_section_order(self):
+        with tempfile.TemporaryDirectory() as directory:
+            config = Path(directory) / "defaults.conf"
+            config.write_text("min_distance_m=1\nmax_distance_m=100\nzone_m=10\n"
+                              "required_duration_ms=300\nmax_sample_gap_ms=400\n"
+                              "missing_after_ms=900\n")
+            replay = Path(directory) / "profiles.txt"
+            replay.write_text("0 north 120\n0 south 120\n100 north 0.5\n100 south 20\n"
+                              "200 north 120\n200 south 5\n400 north 120\n400 south 5\n"
+                              "500 north 120\n500 south 5\nTICK 1399\nTICK 1400\n")
+            # Validate the finished profile: this zone exceeds the inherited maximum
+            # until the following key supplies the matching larger distance range.
+            north = "[north]\nzone_m=150\nmax_distance_m=200\n"
+            south = "[south]\n"
+            histories = []
+            for section_order, contents in enumerate((north + south, south + north)):
+                registry = Path(directory) / f"sensors-{section_order}.conf"
+                registry.write_text(contents)
+                for option_order in range(2):
+                    args = (("--sensors", registry, "--config", config) if option_order == 0
+                            else ("--config", config, "--sensors", registry))
+                    log = Path(directory) / f"events-{section_order}-{option_order}.csv"
+                    result = self.run_cli(*args, "--replay", replay, "--events", log)
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    histories.append(list(csv.DictReader(io.StringIO(log.read_text()))))
+            self.assertTrue(all(rows == histories[0] for rows in histories))
+            rows = histories[0]
+            self.assertEqual([(row["sensor_id"], row["event"]) for row in rows[:4]],
+                             [("north", "CHECKING"), ("south", "SENSOR_ERROR"),
+                              ("north", "SENSOR_ERROR"), ("south", "SENSOR_RECOVERED")])
+            self.assertEqual(rows[4]["event"], "OUTSIDE")
+            starts = [row for row in rows if row["event"] == "ALERT_STARTED"]
+            self.assertEqual([(row["sensor_id"], row["timestamp_ms"], row["near_duration_ms"])
+                              for row in starts], [("north", "500", "300"), ("south", "500", "300")])
+            missing = [row for row in rows if row["event"] == "SENSOR_MISSING"]
+            self.assertEqual([(row["sensor_id"], row["timestamp_ms"]) for row in missing],
+                             [("north", "1400"), ("south", "1400")])
+            self.assertTrue(all(row["alert_active"] == "true" for row in missing))
+
+    def test_invalid_registry_is_rejected_before_event_file_creation(self):
+        # A valid earlier section must not cause a partial run when a later one fails.
+        cases = ["[north]\n[north]\n", "[north]\nzone_m=2\nzone_m=3\n",
+                 "[north]\nunknown_key=1\n", "[north\n", "[north] trailing\n",
+                 "[bad id]\n", "[]\n", "zone_m=2\n",
+                 "[north]\nzone_m=nan\n", "[north]\nzone_m=1oops\n",
+                 "[north]\nrequired_duration_ms=1.5\n",
+                 "[north]\nrequired_duration_ms=-1\n",
+                 "[north]\nrequired_duration_ms=999999999999999999999999\n",
+                 "[north]\nmissing_after_ms=500\n",
+                 "[north]\nmax_distance_m=0.5\n",
+                 "[valid]\n[north]\nzone_m=nan\n"]
+        with tempfile.TemporaryDirectory() as directory:
+            registry = Path(directory) / "bad.conf"
+            replay = Path(directory) / "silent.txt"
+            replay.write_text("TICK 2000\n")
+            for index, contents in enumerate(cases):
+                with self.subTest(contents=contents):
+                    registry.write_text(contents)
+                    log = Path(directory) / f"never-created-{index}.csv"
+                    result = self.run_cli("--replay", replay, "--sensors", registry, "--events", log)
+                    self.assertEqual(result.returncode, 1, result.stderr)
+                    self.assertRegex(result.stderr, r"Sensor registry line [1-9][0-9]*:")
+                    self.assertFalse(log.exists())
+
+    def test_sensors_option_validation_and_empty_registry(self):
+        with tempfile.TemporaryDirectory() as directory:
+            registry = Path(directory) / "empty.conf"
+            registry.write_text("# No expected sensors\n\n")
+            replay = Path(directory) / "silent.txt"
+            replay.write_text("TICK 1000\n")
+            invalid_args = [("--sensors",), ("--sensors", registry),
+                            ("--sensors", "--replay", replay),
+                            ("--replay", replay, "--sensors", registry, "--sensors", registry),
+                            ("--replay", replay, "--sensors", Path(directory) / "missing.conf")]
+            for args in invalid_args:
+                with self.subTest(args=args):
+                    self.assertEqual(self.run_cli(*args).returncode, 1)
+            log = Path(directory) / "events.csv"
+            result = self.run_cli("--replay", replay, "--sensors", registry, "--events", log)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(list(csv.DictReader(io.StringIO(log.read_text()))), [])
+
 
 if __name__ == "__main__":
     unittest.main()
