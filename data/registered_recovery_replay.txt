@@ -1,0 +1,17 @@
+# Integer milliseconds since session start; both sensors are registered at 0.
+# Ticks advance time without supplying measurements.
+TICK 999
+TICK 1000
+TICK 1500
+
+# First valid readings restore health. Silence is not nearby observation time.
+# North starts its nearby timer here; south is outside its 2 m zone.
+1600 north 0.8
+1600 south 2.5
+1700 north 0.7
+
+# North has now supplied nearby readings spanning the required 200 ms.
+1800 north 0.6
+
+# A valid outside reading clears the alert.
+1900 north 2.0

@@ -13,6 +13,7 @@
   - `make long-range` runs the configurable kilometer-scale simulation.
   - `make registration-demo` demonstrates a registered sensor becoming missing before its first reading, then recovering.
   - `make registered-replay` loads data/registered_sensors.conf and runs a ticks-only replay; north becomes missing at 1000 ms and south at 1500 ms.
+  - `make recovery-replay` uses the same registry; first readings restore health at 1600 ms, north's alert starts at 1800 ms and clears at 1900 ms. The dashboard offers the same Sensor recovery scenario.
   - `make dashboard` builds the engine and serves the local console at http://127.0.0.1:8765. Session history lives in ignored build/sentry.sqlite3; preserve it.
 - The larger monitoring-core milestone was completed and pushed as 5a84c7c. That session's commit/push authorization is not standing authorization for later work.
 - The user wants to run future pushes personally. Provide the appropriate Git commands and let the user execute `git push`; do not push unless the user explicitly changes this preference.

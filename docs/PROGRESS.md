@@ -1,5 +1,17 @@
 # Progress
 
+## Recovery replay walkthrough added — 2026-09-21
+
+Continued from a clean working tree at d862be2, matching cached origin/main. Added data/registered_recovery_replay.txt, `make recovery-replay`, and the **Sensor recovery** dashboard scenario using the existing registered sensor definitions. The replay exercises the existing C++ monitor: north becomes Missing at 1000 ms, south at 1500 ms, both recover on their first valid readings at 1600 ms, north starts an alert after nearby readings span 200 ms at 1800 ms, and clears it on an outside reading at 1900 ms. There are nine events and one alert start. Startup silence is never counted as nearby evidence.
+
+Scenario cards now show their descriptions from the service so the silence-only and recovery examples are distinguishable. README explains the replay row syntax, common millisecond session clock, and expected timeline. AGENTS.md lists the new command. Added one HTTP → C++ → SQLite regression test covering the complete transition sequence, nearby duration starting at zero, per-sensor definitions, and saved-session retrieval. No monitoring algorithm or hardware adapter was added.
+
+Verification: `make recovery-replay` produced the expected transitions with zero rejected records. `make test` passed all C++ checks, ten CLI tests, and seventeen service tests with loopback access; output is in ignored build/recovery-test-results.log. JavaScript syntax and Git whitespace checks passed. Browser verification used a separate database, build/recovery-ui-check.sqlite3, on port 8767. Created a session through the UI, checked health/zones/alerts/actual distance-point counts at 0, 999, 1000, 1500, 1600, 1700, 1800, and 1900 ms, then reloaded the saved session and verified all nine events and final states. Desktop and 390 px mobile captures are in build/recovery-dashboard-desktop.png and build/recovery-dashboard-mobile.png; the mobile page has no horizontal overflow. Browser errors and console output were empty. The test browser and temporary service were stopped; the user's primary history database was not used.
+
+Outstanding: attempted to read the GitHub Actions result for d862be2, but the unauthenticated public API returned HTTP 404. Hosted CI remains unverified; local passing tests do not establish that result. The user can inspect the repository's Actions tab using their account. This work is uncommitted and unpushed; the user's manual-push preference remains in effect.
+
+Exact next step: the user runs `make recovery-replay` and observes why recovery at 1600 ms does not start north's alert until 1800 ms. This walkthrough was implemented and verified by the assistant, but the user has not yet reported running it. After that, design the simulated streaming adapter: one shared monotonic session clock in integer milliseconds, readings delivered over time, and periodic clock ticks during silence. Implement that adapter as a separate milestone; the current dashboard plays saved simulation sessions.
+
 ## GitHub workflow corrected — 2026-09-20
 
 Reinspected the repository after the user committed/pushed the branch-sync note: the working tree started clean on local commit 78b2ed9, matching cached origin/main. The newly added workflow still invoked CMake/CTest despite this project having only a Makefile.

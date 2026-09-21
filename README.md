@@ -13,7 +13,7 @@ make
 make test
 ```
 
-`make test` runs the C++ state-transition checks, ten end-to-end CLI tests, and sixteen HTTP/service integration tests. The CLI tests include registry loading, startup silence, recovery, independent settings, and validation before CSV creation. The service tests exercise C++ execution, SQLite migration/persistence, CSV export, request validation, registry snapshots, sessions with no events, and silent final ticks. Keep assertions enabled; the test build rejects `-DNDEBUG`. On a system using GCC, use `make CXX=g++`.
+`make test` runs the C++ state-transition checks, ten end-to-end CLI tests, and seventeen HTTP/service integration tests. The CLI tests include registry loading, startup silence, recovery, independent settings, and validation before CSV creation. The service tests exercise C++ execution, SQLite migration/persistence, CSV export, request validation, registry snapshots, sessions with no events, recovery followed by sustained detection, and silent final ticks. Keep assertions enabled; the test build rejects `-DNDEBUG`. On a system using GCC, use `make CXX=g++`.
 
 The GitHub Actions workflow **Sentry build and tests** runs `make test` from the repository root on pushes to `main` and pull requests targeting `main`. It uses Ubuntu 24.04 with the runner's Clang and Python, and keeps the Makefile's assertions enabled. After pushing, open the repository's **Actions** tab to see the hosted result. The workflow remains in `.github/workflows/cmake-single-platform.yml`, but now uses this project's Makefile rather than CMake/CTest.
 
@@ -36,7 +36,7 @@ make dashboard
 
 Open [http://127.0.0.1:8765](http://127.0.0.1:8765) in a browser. Keep the terminal running; press **Ctrl+C** there to stop the service. `make dashboard` rebuilds the C++ engine when needed before starting Python.
 
-Choose **Perimeter watch**, **Long-range simulation**, or **Expected sensors**, then select **Run scenario**. The service runs the C++ replay, saves its results, and starts browser playback of the recorded session. The dashboard provides:
+Choose **Perimeter watch**, **Long-range simulation**, **Expected sensors**, or **Sensor recovery**, then select **Run scenario**. The service runs the C++ replay, saves its results, and starts browser playback of the recorded session. The dashboard provides:
 
 - Play/pause, a timeline slider, and 0.25×, 0.5×, or 1× playback speed.
 - Sensor cards and a known-sensor count that include registered sensors from their registration time. Cards show their individual boundary, missing timeout, alert duration, and sample gap, along with current alert/health state.
@@ -47,6 +47,8 @@ Choose **Perimeter watch**, **Long-range simulation**, or **Expected sensors**, 
 The browser marks a reading stale when the playback cursor is more than that sensor's `max_sample_gap_ms` past its last measurement. A previously healthy card then shows `STALE`, its zone becomes `UNKNOWN`, and its measurement is labeled not current. This display rule does not manufacture missing/recovery events or clear alerts: those transitions come from the C++ event history. Invalid and missing readings are also labeled not current.
 
 **Expected sensors** loads the registry and ticks-only replay described below. At time 0, both sensors are `UNKNOWN` and awaiting their first reading; there are no measurements or events at that position. North becomes missing at 1 second and south at 1.5 seconds. Their distances stay empty, and the chart displays no fabricated points. A successful replay that ends before a timeout can be saved with zero events; a zero-duration session has playback controls disabled.
+
+**Sensor recovery** continues that lesson with first readings at 1.6 seconds. Both sensors recover, but north's alert waits until 1.8 seconds, after nearby readings span the required 200 ms. An outside reading clears it at 1.9 seconds. Pause and drag the timeline to inspect these transitions; the walkthrough below gives the expected states.
 
 History is stored in `build/sentry.sqlite3`. The session list shows the newest 100 runs; older runs remain in the database and can be opened through a saved `?run=...` URL. The creation date uses calendar time, while readings and playback use the simulated session clock. A final `TICK` contributes to playback duration even if it emits no event. Startup migrates older databases without deleting saved runs or events. Older sessions have no registered definitions and continue to use their saved global configuration.
 
@@ -69,7 +71,7 @@ The dashboard uses the following endpoints on the same local server:
 | --- | --- |
 | `GET /api/health` | Engine-file availability and simulation mode |
 | `GET /api/scenarios` | Available scenario IDs, descriptions, defaults, and expected sensor definitions |
-| `POST /api/runs` | Execute a scenario and save a session; JSON body with `scenario_id` set to `proximity`, `long-range`, or `registered` |
+| `POST /api/runs` | Execute a scenario and save a session; JSON body with `scenario_id` set to `proximity`, `long-range`, `registered`, or `recovery` |
 | `GET /api/runs` | Newest 100 sessions with metadata |
 | `GET /api/runs/{id}` | One saved session with ordered events |
 | `GET /api/runs/{id}/events.csv` | Download the complete saved event history |
@@ -93,6 +95,9 @@ make long-range
 
 # Expected sensors can go missing even when the replay has no measurements.
 make registered-replay
+
+# First readings restore health; nearby observation time starts at that reading.
+make recovery-replay
 
 # Save structured event history. Choose a new output name for each run.
 ./build/sentry --replay data/timestamped_replay.txt --events build/events.csv
@@ -180,6 +185,24 @@ Duplicate sections, invalid IDs, duplicate or unknown settings, settings outside
 
 The same command supports `--events NEW_CSV` for CSV output. The dashboard's **Expected sensors** scenario uses these files and saves the effective definitions with the run.
 
+## Walk through recovery and detection
+
+Run `make recovery-replay`, or choose **Sensor recovery** in the dashboard. This uses `data/registered_sensors.conf` and `data/registered_recovery_replay.txt` with the existing C++ monitor.
+
+All timestamps are integer milliseconds from the same simulated session origin. Registration happens at 0; replay executes immediately without waiting for real time. `TICK 1000` advances the clock to 1000 ms without supplying a measurement. A row such as `1600 north 0.8` means north reports 0.8 meters at 1600 ms. Different sensors can report at the same timestamp.
+
+| Session time | Expected result |
+| --- | --- |
+| 0–999 ms | Both sensors are Unknown; no readings or alerts |
+| 1000 ms | North becomes Missing |
+| 1500 ms | South becomes Missing too |
+| 1600 ms | Both recover on their first valid readings; north is inside at 0.8 m and starts Checking, south is outside at 2.5 m |
+| 1700 ms | North remains inside; observed nearby duration is 100 ms |
+| 1800 ms | North remains inside; 200 ms of nearby observations starts its alert |
+| 1900 ms | North reports 2.0 m, outside its 1 m boundary, and clears its alert |
+
+There are nine recorded events, including separate recovery and detection events for each first reading. **Recovery means valid readings have resumed; it does not itself mean an alert should start.** Startup silence cannot establish that an object was nearby. North's nearby timer therefore starts at 1600 ms, with 100 ms sample gaps below its 500 ms maximum. South remains healthy and outside through the end of this session.
+
 ## Registering expected sensors in C++
 
 Run the small registration example:
@@ -235,4 +258,4 @@ Events include `CHECKING`, `ALERT_STARTED`, `INSIDE`, `OUTSIDE`, `ALERT_CLEARED`
 
 The C++ monitor is single-threaded and supports individual settings for registered sensors through its API and the replay registry. The dashboard uses saved sensor definitions and still discovers additional sensors from recorded readings. The local service permits one replay at a time and offers only the supplied scenarios; it has no registry editor or upload endpoint. A distance reading is not an object track; multiple objects, direction/position, and matching observations across sensors are not implemented. The state map grows with known sensor IDs. SQLite provides persistent history on this computer; distributed logging, station networking, user accounts, and retention/backup management are not implemented.
 
-Next: follow a registered sensor through startup silence and its first valid reading, then design a simulated streaming-input adapter with a shared monotonic session clock. Movement estimation, timestamped camera observations, sensor fusion, and connected stations remain separate milestones. Hardware range, terrain coverage, false-alarm rates, and reliability must eventually be established by field measurements.
+Next: run the recovery walkthrough, then design a simulated streaming-input adapter. Define its shared monotonic session clock, milliseconds since startup, and periodic silence checks before implementing elapsed-time calculations. Movement estimation, timestamped camera observations, sensor fusion, and connected stations remain separate milestones. Hardware range, terrain coverage, false-alarm rates, and reliability must eventually be established by field measurements.

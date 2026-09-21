@@ -249,6 +249,46 @@ class ServerTests(unittest.TestCase):
                     self.assertEqual(list(reader), [])
         self.assertEqual(len(self.request("GET", "/api/runs")[1]["runs"]), 2)
 
+    def test_registered_recovery_requires_new_nearby_readings(self):
+        run = self.run_scenario("recovery")
+        self.assertEqual(run["duration_ms"], 1900)
+        self.assertEqual(run["event_count"], 9)
+        self.assertEqual(run["alert_count"], 1)
+        self.assertEqual(run["sensors"], [
+            {"sensor_id": "north", "registered_at_ms": 0, "config": DEFAULT_CONFIG},
+            {"sensor_id": "south", "registered_at_ms": 0,
+             "config": {**DEFAULT_CONFIG, "zone_m": 2.0, "missing_after_ms": 1500}},
+        ])
+        events = run["events"]
+        self.assertEqual([(event["sensor_id"], event["timestamp_ms"], event["event"])
+                          for event in events], [
+            ("north", 1000, "SENSOR_MISSING"),
+            ("south", 1500, "SENSOR_MISSING"),
+            ("north", 1600, "SENSOR_RECOVERED"),
+            ("north", 1600, "CHECKING"),
+            ("south", 1600, "SENSOR_RECOVERED"),
+            ("south", 1600, "OUTSIDE"),
+            ("north", 1700, "CHECKING"),
+            ("north", 1800, "ALERT_STARTED"),
+            ("north", 1900, "ALERT_CLEARED"),
+        ])
+        for event in events[:2]:
+            self.assertEqual(event["health"], "MISSING")
+            self.assertEqual(event["zone"], "UNKNOWN")
+            self.assertIsNone(event["distance_m"])
+        # Startup silence must not count as evidence of a nearby object.
+        nearby = [event for event in events if event["event"] in {"CHECKING", "ALERT_STARTED"}]
+        self.assertEqual([event["near_duration_ms"] for event in nearby], [0, 100, 200])
+        self.assertTrue(all(not event["alert_active"] for event in events[:7]))
+        self.assertTrue(events[7]["alert_active"])
+        self.assertTrue(all(event["health"] == "HEALTHY" for event in events[2:]))
+        self.assertEqual(events[-1]["zone"], "OUTSIDE")
+        self.assertFalse(events[-1]["alert_active"])
+        self.assertEqual(Application(self.database).store.get(run["id"]), run)
+        status, fetched, _ = self.request("GET", "/api/runs/" + run["id"])
+        self.assertEqual(status, 200)
+        self.assertEqual(fetched, run)
+
     def test_bad_registry_does_not_save_partial_session(self):
         registry = Path(self.temporary.name) / "invalid-sensors.conf"
         fixture = {**SCENARIOS["registered"], "id": "bad-registry", "sensors": str(registry)}

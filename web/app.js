@@ -30,7 +30,7 @@ function renderScenarioConfig() {
   $('run').disabled = state.busy;
 }
 function renderScenarios() {
-  $('scenarios').innerHTML = state.scenarios.map((item) => `<label class="scenario-option"><input type="radio" name="scenario" value="${escapeHtml(item.id)}" ${item.id === state.selectedScenario ? 'checked' : ''}><span>${escapeHtml(item.title)}<small>${item.sensors?.length ? `${item.sensors.length} expected sensors · Defined before readings` : item.id === 'long-range' ? '6 km zone · North + South' : '1 m zone · Front + Rear'}</small></span></label>`).join('');
+  $('scenarios').innerHTML = state.scenarios.map((item) => `<label class="scenario-option"><input type="radio" name="scenario" value="${escapeHtml(item.id)}" ${item.id === state.selectedScenario ? 'checked' : ''}><span>${escapeHtml(item.title)}<small>${escapeHtml(item.description)}</small></span></label>`).join('');
   $('scenarios').querySelectorAll('input').forEach((input) => input.addEventListener('change', () => {
     state.selectedScenario = input.value;
     renderScenarioConfig();

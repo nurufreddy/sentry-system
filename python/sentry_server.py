@@ -44,6 +44,12 @@ SCENARIOS = {
         "replay": "data/silent_sensors_replay.txt", "config": None,
         "sensors": "data/registered_sensors.conf",
     },
+    "recovery": {
+        "id": "recovery", "title": "Sensor recovery",
+        "description": "Two silent sensors recover. Nearby readings start an alert, then an outside reading clears it.",
+        "replay": "data/registered_recovery_replay.txt", "config": None,
+        "sensors": "data/registered_sensors.conf",
+    },
 }
 CSV_FIELDS = ["timestamp_ms", "sensor_id", "event", "distance_m", "validity", "health",
               "zone", "alert_active", "near_duration_ms", "message"]
