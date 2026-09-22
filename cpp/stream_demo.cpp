@@ -6,6 +6,7 @@
 #include <array>
 #include <chrono>
 #include <iostream>
+#include <optional>
 #include <thread>
 
 using Clock = std::chrono::steady_clock;
@@ -19,12 +20,15 @@ int main() {
     std::array<SimulatedSensor, 2> sensors{
         SimulatedSensor{}, SimulatedSensor{southConfig}
     };
-    Monitor monitor;
+    const MonitorConfig monitorConfig;
+    Monitor monitor(monitorConfig);
     for (const auto& sensor : sensors) {
-        monitor.registerSensor({sensor.sensorId(), MonitorConfig{}});
+        monitor.registerSensor({sensor.sensorId(), monitorConfig});
     }
     // One common origin: timestamps are elapsed milliseconds, not calendar time.
     const auto start = Clock::now();
+    std::optional<long long> streamsFinishedAtMs;
+    const long long observationDurationMs = monitorConfig.missingAfterMs;
 
     cout << "north and south registered; starting simulated streams..." << std::endl;
 
@@ -47,10 +51,17 @@ int main() {
         }
         cout.flush();
 
-        if (std::all_of(sensors.begin(), sensors.end(),
-                        [](const SimulatedSensor& sensor) { return sensor.finished(); })) break;
+        if (!streamsFinishedAtMs && std::all_of(sensors.begin(), sensors.end(),
+                [](const SimulatedSensor& sensor) { return sensor.finished(); })) {
+            streamsFinishedAtMs = elapsedMs;
+            cout << "Both simulated streams finished; observing silence for "
+                 << observationDurationMs << " ms..." << std::endl;
+        }
+
+        // Let the monitor check the final timeout before ending observation.
+        if (streamsFinishedAtMs && elapsedMs - *streamsFinishedAtMs >= observationDurationMs) break;
         std::this_thread::sleep_for(milliseconds{50});
     }
 
-    cout << "Both simulated streams finished." << std::endl;
+    cout << "Observation complete; stream demo stopped." << std::endl;
 }

@@ -717,6 +717,34 @@ void runMultipleSimulatedSensorTests() {
               northState->zone == ZoneStatus::Outside && southState->zone == ZoneStatus::Outside &&
               !northState->alertActive && !southState->alertActive,
           "both adapters finish with separate final timestamps and clear monitor states");
+
+    // Exhausting a finite source does not stop the monitor's silence clock.
+    for (long long time : {1800LL, 2000LL, 2150LL, 2151LL, 2250LL, 2251LL,
+                           2500LL, 2649LL, 2650LL, 2749LL, 2750LL, 2800LL, 3000LL}) {
+        const auto events = monitor.advanceTime(time);
+        check(!north.poll(time) && !south.poll(time) && north.finished() && south.finished(),
+              "polling exhausted adapters creates no further measurements");
+        if (time == 2650 || time == 2750) {
+            const string expectedId = time == 2650 ? "north" : "south";
+            check(events.size() == 1 && events[0].sensorId == expectedId &&
+                      events[0].timestampMs == time && events[0].type == EventType::SensorMissing &&
+                      events[0].health == SensorHealth::Missing && events[0].zone == ZoneStatus::Unknown &&
+                      !events[0].distanceMeters && events[0].validity == ReadingValidity::Unknown &&
+                      !events[0].alertActive,
+                  "each exhausted source becomes missing at its own deadline without an invented distance");
+        } else {
+            check(events.empty(), "post-completion silence emits no early or duplicate missing events");
+        }
+        check(northState->lastReadingMs == 1650 && southState->lastReadingMs == 1750,
+              "empty adapter polls never refresh the monitor's last measurement timestamps");
+        check(northState->zone == (time <= 2150 ? ZoneStatus::Outside : ZoneStatus::Unknown) &&
+                  southState->zone == (time <= 2250 ? ZoneStatus::Outside : ZoneStatus::Unknown),
+              "each exhausted sensor loses zone certainty only after its own maximum sample gap");
+        check(northState->health == (time < 2650 ? SensorHealth::Healthy : SensorHealth::Missing) &&
+                  southState->health == (time < 2750 ? SensorHealth::Healthy : SensorHealth::Missing) &&
+                  !northState->alertActive && !southState->alertActive,
+              "exhaustion preserves health until each timeout and never creates an alert");
+    }
 }
 
 void runReplayTests() {
