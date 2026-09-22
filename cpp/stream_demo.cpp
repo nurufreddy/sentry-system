@@ -2,6 +2,8 @@
 #include "replay.h"
 #include "simulated_sensor.h"
 
+#include <algorithm>
+#include <array>
 #include <chrono>
 #include <iostream>
 #include <thread>
@@ -11,13 +13,20 @@ using std::chrono::milliseconds;
 using std::cout;
 
 int main() {
+    const SimulatedSensorConfig southConfig{
+        "south", {2.5, 2.4, 2.3, 2.2, 2.1, 2.0, 2.2, 2.4}, 0, 250
+    };
+    std::array<SimulatedSensor, 2> sensors{
+        SimulatedSensor{}, SimulatedSensor{southConfig}
+    };
     Monitor monitor;
-    monitor.registerSensor({"north", MonitorConfig{}});
-    SimulatedSensor sensor;
+    for (const auto& sensor : sensors) {
+        monitor.registerSensor({sensor.sensorId(), MonitorConfig{}});
+    }
     // One common origin: timestamps are elapsed milliseconds, not calendar time.
     const auto start = Clock::now();
 
-    cout << "north registered; waiting for readings..." << std::endl;
+    cout << "north and south registered; starting simulated streams..." << std::endl;
 
     while (true) {
         const auto elapsedMs = std::chrono::duration_cast<milliseconds>(
@@ -28,16 +37,20 @@ int main() {
             printEvent(cout, event);
         }
 
-        if (const auto reading = sensor.poll(elapsedMs)) {
-            for (const auto& event : monitor.process(*reading)) {
-                printEvent(cout, event);
+        // All adapters see this iteration's time; the monitor calls stay serialized.
+        for (auto& sensor : sensors) {
+            if (const auto reading = sensor.poll(elapsedMs)) {
+                for (const auto& event : monitor.process(*reading)) {
+                    printEvent(cout, event);
+                }
             }
         }
         cout.flush();
 
-        if (sensor.finished()) break;
+        if (std::all_of(sensors.begin(), sensors.end(),
+                        [](const SimulatedSensor& sensor) { return sensor.finished(); })) break;
         std::this_thread::sleep_for(milliseconds{50});
     }
 
-    cout << "Clock demo stopped." << std::endl;
+    cout << "Both simulated streams finished." << std::endl;
 }

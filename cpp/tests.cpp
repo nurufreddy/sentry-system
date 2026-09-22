@@ -4,6 +4,7 @@
 #include "simulated_sensor.h"
 
 #include <cassert>
+#include <cmath>
 #include <iostream>
 #include <limits>
 #include <sstream>
@@ -578,6 +579,146 @@ void runSimulatedSensorTests() {
           "completed adapter scenario leaves the real monitor healthy, outside and clear");
 }
 
+void runSimulatedSensorConfigTests() {
+    SimulatedSensorConfig config{"south_sensor-2", {3.0, 2.0}, 50, 75};
+    SimulatedSensor custom(config);
+    config.sensorId = "changed";
+    config.distancesMeters.clear();
+    config.firstReadingMs = 0;
+    config.sampleIntervalMs = 1;
+    check(custom.sensorId() == "south_sensor-2" && !custom.poll(49),
+          "adapter owns its identity and first-delivery configuration");
+    auto reading = custom.poll(50);
+    check(reading && reading->sensorId == custom.sensorId() && reading->distanceMeters == 3.0 &&
+              reading->timestampMs == 50 && !custom.finished(),
+          "caller changes cannot replace the adapter's copied measurement sequence");
+    check(!custom.poll(124), "configured interval is independent of caller changes");
+    reading = custom.poll(125);
+    check(reading && reading->distanceMeters == 2.0 && custom.finished(),
+          "custom delivery interval and sequence length control completion");
+
+    const string longestId(64, 'a');
+    SimulatedSensor longId({longestId, {2.0}, 0, 1});
+    reading = longId.poll(0);
+    check(reading && reading->sensorId == longestId && longId.finished(),
+          "maximum-length sensor ID and a first reading at time zero are accepted");
+    for (const string& id : std::vector<string>{"", "bad id", "bad,id", "bad.id", "north/south",
+                                               string(65, 'a'), "\xC3\xA9"}) {
+        mustThrow([&] { SimulatedSensor invalid({id, {2.0}, 0, 1}); },
+                  "invalid simulated sensor ID rejected");
+    }
+    mustThrow([] { SimulatedSensor invalid({"north", {2.0}, -1, 150}); },
+              "negative first-delivery timestamp rejected");
+    for (long long interval : {0LL, -1LL}) {
+        mustThrow([&] { SimulatedSensor invalid({"north", {2.0}, 0, interval}); },
+                  "nonpositive simulated sample interval rejected");
+    }
+    mustThrow([] { SimulatedSensor invalid({"", {}, 0, 1}); },
+              "empty sequence still requires a valid sensor identity");
+    mustThrow([] { SimulatedSensor invalid({"empty", {}, -1, 1}); },
+              "empty sequence still requires a nonnegative first timestamp");
+    mustThrow([] { SimulatedSensor invalid({"empty", {}, 0, 0}); },
+              "empty sequence still requires a positive delivery interval");
+
+    SimulatedSensor empty({"empty", {}, 0, 1});
+    check(empty.finished() && !empty.poll(0) && !empty.poll(500),
+          "empty scenario finishes immediately and never invents a reading");
+    mustThrow([&] { empty.poll(499); }, "empty scenario still enforces the session clock");
+
+    // Fault values pass through the adapter; the monitoring engine decides validity.
+    const std::vector<double> faultDistances{
+        129.0, std::numeric_limits<double>::quiet_NaN(),
+        std::numeric_limits<double>::infinity(), -std::numeric_limits<double>::infinity(), 2.0
+    };
+    SimulatedSensor faults({"faulty", faultDistances, 0, 10});
+    Monitor monitor;
+    monitor.registerSensor({faults.sensorId(), MonitorConfig{}});
+    for (std::size_t index = 0; index < faultDistances.size(); ++index) {
+        const auto timestamp = static_cast<long long>(index) * 10;
+        reading = faults.poll(timestamp);
+        check(reading && reading->sensorId == "faulty" && reading->timestampMs == timestamp &&
+                  reading->validity == ReadingValidity::Unknown,
+              "raw simulated fault readings keep their identity, timestamp and unknown validity");
+        const double expectedDistance = faultDistances[index];
+        check(std::isnan(expectedDistance) ? std::isnan(reading->distanceMeters)
+                                          : reading->distanceMeters == expectedDistance,
+              "adapter does not discard or replace invalid numeric distances");
+        const auto events = monitor.process(*reading);
+        if (index + 1 < faultDistances.size()) {
+            const auto expectedValidity = index == 0 ? ReadingValidity::OutOfRange : ReadingValidity::NonFinite;
+            check(events.size() == 1 && events[0].type == EventType::SensorError &&
+                      events[0].validity == expectedValidity && events[0].health == SensorHealth::Invalid,
+                  "monitor classifies raw simulated faults");
+        } else {
+            check(events.size() == 2 && events[0].type == EventType::SensorRecovered &&
+                      events[1].type == EventType::Outside,
+                  "a valid adapter reading restores health after simulated faults");
+        }
+    }
+    check(faults.finished(), "fault readings count toward delivery completion");
+}
+
+void runMultipleSimulatedSensorTests() {
+    SimulatedSensor north;
+    SimulatedSensor south({"south", {2.5, 2.4, 2.3, 2.2, 2.1, 2.0, 2.2, 2.4}, 0, 250});
+    Monitor monitor;
+    monitor.registerSensor({north.sensorId(), MonitorConfig{}});
+    monitor.registerSensor({south.sensorId(), MonitorConfig{}});
+    std::vector<MonitorEvent> recorded;
+    for (long long time : {0LL, 250LL, 500LL, 750LL, 999LL, 1000LL, 1199LL, 1200LL,
+                           1250LL, 1349LL, 1350LL, 1499LL, 1500LL, 1649LL, 1650LL, 1749LL, 1750LL}) {
+        const auto tickEvents = monitor.advanceTime(time);
+        recorded.insert(recorded.end(), tickEvents.begin(), tickEvents.end());
+        for (SimulatedSensor* source : {&north, &south}) {
+            if (const auto reading = source->poll(time)) {
+                const auto events = monitor.process(*reading);
+                recorded.insert(recorded.end(), events.begin(), events.end());
+            }
+        }
+        if (time == 1650) {
+            check(north.finished() && !south.finished(),
+                  "north completing its scenario cannot prematurely complete south");
+        }
+    }
+
+    struct ExpectedEvent {
+        long long timestampMs;
+        EventType type;
+    };
+    const std::vector<ExpectedEvent> expectedNorth{
+        {1000, EventType::SensorMissing}, {1200, EventType::SensorRecovered},
+        {1200, EventType::Checking}, {1350, EventType::Checking},
+        {1500, EventType::AlertStarted}, {1650, EventType::AlertCleared}
+    };
+    std::size_t northEvents = 0;
+    long long southEvents = 0;
+    for (const auto& event : recorded) {
+        if (event.sensorId == "north") {
+            check(northEvents < expectedNorth.size() &&
+                      event.timestampMs == expectedNorth[northEvents].timestampMs &&
+                      event.type == expectedNorth[northEvents].type,
+                  "north retains its own silence, recovery and alert transitions alongside south");
+            ++northEvents;
+        } else {
+            check(event.sensorId == "south" && event.type == EventType::Outside &&
+                      event.timestampMs == southEvents * 250 && event.health == SensorHealth::Healthy &&
+                      event.zone == ZoneStatus::Outside && !event.alertActive,
+                  "south remains healthy and outside while north goes missing and alerts");
+            ++southEvents;
+        }
+    }
+    check(northEvents == expectedNorth.size() && southEvents == 8,
+          "shared-clock polling preserves every event from both independent sources");
+    const auto* northState = monitor.stateFor("north");
+    const auto* southState = monitor.stateFor("south");
+    check(north.finished() && south.finished() && northState && southState &&
+              northState->lastReadingMs == 1650 && southState->lastReadingMs == 1750 &&
+              northState->health == SensorHealth::Healthy && southState->health == SensorHealth::Healthy &&
+              northState->zone == ZoneStatus::Outside && southState->zone == ZoneStatus::Outside &&
+              !northState->alertActive && !southState->alertActive,
+          "both adapters finish with separate final timestamps and clear monitor states");
+}
+
 void runReplayTests() {
     check(!parseReplayLine("  # empty"), "comments");
     const auto record = parseReplayLine("100 front 0.8 # note\r");
@@ -612,6 +753,8 @@ void runTests() {
     runDurationTests();
     runRegistrationTests();
     runSimulatedSensorTests();
+    runSimulatedSensorConfigTests();
+    runMultipleSimulatedSensorTests();
     runReplayTests();
     cout << "All monitor checks passed (legacy, duration, health, registration, adapter, replay, configuration).\n";
 }
