@@ -1,6 +1,7 @@
 #include "detector.h"
 #include "monitor.h"
 #include "replay.h"
+#include "simulated_sensor.h"
 
 #include <cassert>
 #include <iostream>
@@ -463,6 +464,120 @@ void runRegistrationTests() {
           "each sensor completes its own uninterrupted nearby duration after a gap");
 }
 
+void runSimulatedSensorTests() {
+    SimulatedSensor sensor;
+    check(!sensor.finished() && !sensor.poll(0) && !sensor.poll(1199),
+          "simulated sensor waits for its first delivery without finishing");
+    auto reading = sensor.poll(1200);
+    check(reading && reading->sensorId == "north" && reading->timestampMs == 1200 &&
+              reading->distanceMeters == 0.8 && reading->validity == ReadingValidity::Unknown,
+          "adapter supplies an actual timestamp and leaves validation to the monitor");
+    check(!sensor.poll(1200) && !sensor.poll(1349),
+          "repeated or early polls cannot duplicate the first measurement");
+    reading = sensor.poll(1350);
+    check(reading && reading->timestampMs == 1350 && reading->distanceMeters == 0.7,
+          "next measurement becomes available at the inclusive delivery interval");
+    check(!sensor.poll(1499), "third measurement is not available before its interval");
+    reading = sensor.poll(1500);
+    check(reading && reading->distanceMeters == 0.6 && !sensor.finished(),
+          "third nearby measurement leaves the outside measurement pending");
+    check(!sensor.poll(1649), "outside measurement waits for its delivery interval");
+    reading = sensor.poll(1650);
+    check(reading && reading->timestampMs == 1650 && reading->distanceMeters == 2.0 &&
+              sensor.finished(),
+          "final outside measurement finishes the finite scenario");
+    check(!sensor.poll(1650) && !sensor.poll(1800) && sensor.finished(),
+          "finished adapter stays empty without restarting its scenario");
+    mustThrow([&] { sensor.poll(1799); }, "finished adapter still rejects a backward clock");
+    mustThrow([&] { sensor.poll(-1); }, "finished adapter still rejects a negative clock");
+    check(!sensor.poll(1800) && sensor.finished(), "rejected clocks preserve completed state");
+
+    SimulatedSensor independent;
+    reading = independent.poll(1200);
+    check(reading && reading->distanceMeters == 0.8 && !independent.finished(),
+          "a new adapter owns an independent sequence and session clock");
+
+    // A late poll delivers one reading now; it does not replay overdue samples in a burst.
+    SimulatedSensor delayed;
+    reading = delayed.poll(5000);
+    check(reading && reading->timestampMs == 5000 && reading->distanceMeters == 0.8,
+          "delayed first poll uses the actual delivery timestamp");
+    check(!delayed.poll(5000) && !delayed.poll(5149),
+          "late startup does not make later readings immediately available");
+    reading = delayed.poll(5150);
+    check(reading && reading->timestampMs == 5150 && reading->distanceMeters == 0.7,
+          "next interval starts from the actual first delivery");
+    reading = delayed.poll(10000);
+    check(reading && reading->timestampMs == 10000 && reading->distanceMeters == 0.6,
+          "a later pause also delivers only the next measurement");
+    check(!delayed.poll(10000) && !delayed.poll(10149),
+          "later delays do not create duplicate timestamps or catch-up bursts");
+    reading = delayed.poll(10150);
+    check(reading && reading->distanceMeters == 2.0 && delayed.finished(),
+          "delayed deliveries preserve measurement order");
+
+    SimulatedSensor rejected;
+    mustThrow([&] { rejected.poll(-1); }, "initial negative adapter clock rejected");
+    check(!rejected.poll(1199), "valid empty poll establishes the observed session time");
+    mustThrow([&] { rejected.poll(1198); }, "clock cannot move backward after an empty poll");
+    reading = rejected.poll(1200);
+    check(reading && reading->distanceMeters == 0.8,
+          "rejected startup clocks cannot consume the first reading");
+    mustThrow([&] { rejected.poll(-1); }, "negative clock rejected after a delivery");
+    mustThrow([&] { rejected.poll(1199); }, "backward clock rejected after a delivery");
+    check(!rejected.poll(1349), "rejected clocks cannot shorten the next delivery interval");
+    reading = rejected.poll(1350);
+    check(reading && reading->distanceMeters == 0.7,
+          "rejected clocks leave the next pending measurement intact");
+
+    const auto maximum = std::numeric_limits<long long>::max();
+    SimulatedSensor extreme;
+    for (long long offset : {450LL, 300LL, 150LL, 0LL}) {
+        reading = extreme.poll(maximum - offset);
+        check(reading && reading->timestampMs == maximum - offset,
+              "delivery intervals work up to the largest session timestamp");
+    }
+    check(extreme.finished() && !extreme.poll(maximum), "exhaustion works at the clock limit");
+    SimulatedSensor nearLimit;
+    check(nearLimit.poll(maximum - 149).has_value(), "first measurement can arrive near the clock limit");
+    check(!nearLimit.poll(maximum) && !nearLimit.finished(),
+          "an unrepresentable future deadline cannot overflow into an early delivery");
+
+    // Drive the real monitor using adapter output, with one shared simulated clock.
+    SimulatedSensor source;
+    Monitor monitor;
+    monitor.registerSensor({"north", MonitorConfig{}});
+    check(monitor.advanceTime(999).empty() && !source.poll(999),
+          "adapter startup silence creates no measurements or events before timeout");
+    auto events = monitor.advanceTime(1000);
+    check(events.size() == 1 && events[0].type == EventType::SensorMissing && !source.poll(1000),
+          "the monitor detects startup silence while the adapter has no reading");
+    const EventType expected[] = {
+        EventType::Checking, EventType::Checking, EventType::AlertStarted, EventType::AlertCleared
+    };
+    std::size_t index = 0;
+    for (long long time : {1200LL, 1350LL, 1500LL, 1650LL}) {
+        check(monitor.advanceTime(time).empty(), "normal adapter intervals create no further silence events");
+        reading = source.poll(time);
+        check(reading.has_value(), "scheduled adapter measurement available for the monitor");
+        events = monitor.process(*reading);
+        check(!events.empty() && events.back().type == expected[index],
+              "monitor owns the checking, alert-start and alert-clear transitions");
+        if (index == 0) {
+            check(events.size() == 2 && events[0].type == EventType::SensorRecovered &&
+                      events.back().nearDurationMs == 0 && !events.back().alertActive,
+                  "first adapter measurement recovers health without counting startup silence as nearby time");
+        } else {
+            check(events.size() == 1, "continued adapter readings do not repeat sensor recovery");
+        }
+        ++index;
+    }
+    const auto* state = monitor.stateFor("north");
+    check(source.finished() && state && state->health == SensorHealth::Healthy &&
+              state->zone == ZoneStatus::Outside && !state->alertActive && state->lastReadingMs == 1650,
+          "completed adapter scenario leaves the real monitor healthy, outside and clear");
+}
+
 void runReplayTests() {
     check(!parseReplayLine("  # empty"), "comments");
     const auto record = parseReplayLine("100 front 0.8 # note\r");
@@ -496,6 +611,7 @@ void runTests() {
     runLegacyTests();
     runDurationTests();
     runRegistrationTests();
+    runSimulatedSensorTests();
     runReplayTests();
-    cout << "All monitor checks passed (legacy, duration, health, registration, replay, configuration).\n";
+    cout << "All monitor checks passed (legacy, duration, health, registration, adapter, replay, configuration).\n";
 }

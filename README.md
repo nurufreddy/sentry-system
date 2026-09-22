@@ -13,7 +13,7 @@ make
 make test
 ```
 
-`make test` runs the C++ state-transition checks, ten end-to-end CLI tests, and seventeen HTTP/service integration tests. The CLI tests include registry loading, startup silence, recovery, independent settings, and validation before CSV creation. The service tests exercise C++ execution, SQLite migration/persistence, CSV export, request validation, registry snapshots, sessions with no events, recovery followed by sustained detection, and silent final ticks. Keep assertions enabled; the test build rejects `-DNDEBUG`. On a system using GCC, use `make CXX=g++`.
+`make test` runs the C++ state-transition and deterministic simulated-adapter checks, ten end-to-end CLI tests, and seventeen HTTP/service integration tests. The CLI tests include registry loading, startup silence, recovery, independent settings, and validation before CSV creation. The service tests exercise C++ execution, SQLite migration/persistence, CSV export, request validation, registry snapshots, sessions with no events, recovery followed by sustained detection, and silent final ticks. Keep assertions enabled; the test build rejects `-DNDEBUG`. On a system using GCC, use `make CXX=g++`.
 
 The GitHub Actions workflow **Sentry build and tests** runs `make test` from the repository root on pushes to `main` and pull requests targeting `main`. It uses Ubuntu 24.04 with the runner's Clang and Python, and keeps the Makefile's assertions enabled. After pushing, open the repository's **Actions** tab to see the hosted result. The workflow remains in `.github/workflows/cmake-single-platform.yml`, but now uses this project's Makefile rather than CMake/CTest.
 
@@ -22,7 +22,8 @@ Equivalent direct build:
 ```bash
 mkdir -p build
 clang++ -std=c++17 -Wall -Wextra -Wpedantic \
-  cpp/main.cpp cpp/detector.cpp cpp/monitor.cpp cpp/replay.cpp cpp/tests.cpp \
+  cpp/main.cpp cpp/detector.cpp cpp/monitor.cpp cpp/replay.cpp \
+  cpp/simulated_sensor.cpp cpp/tests.cpp \
   -o build/sentry
 ```
 
@@ -98,6 +99,9 @@ make registered-replay
 
 # First readings restore health; nearby observation time starts at that reading.
 make recovery-replay
+
+# Watch startup silence, recovery, an alert, and clearing with recurring readings.
+make stream-demo
 
 # Save structured event history. Choose a new output name for each run.
 ./build/sentry --replay data/timestamped_replay.txt --events build/events.csv
@@ -213,6 +217,12 @@ make registration-demo
 
 It registers `north` at session time 0 ms with the default settings. Health is `UNKNOWN` through 999 ms, becomes `MISSING` at 1000 ms with no readings, and recovers when a valid outside reading arrives at 1100 ms. The events come from the same monitor used by replay; this example advances simulation time immediately.
 
+For the streaming demo, run `make stream-demo`. It registers `north` at logical time 0 with the defaults and measures integer elapsed milliseconds from one `std::chrono::steady_clock` origin. It calls `advanceTime()` about every 50 ms, then polls a `SimulatedSensor` adapter and passes any returned reading to the monitor. The first poll at or after 1200 ms returns a simulated reading of 0.8 m. Readings of 0.7 m, 0.6 m, and 2.0 m follow, each at least 150 ms after the preceding reading was actually returned. Each reading uses the poll's actual elapsed timestamp; a delayed poll returns at most one reading, without a catch-up burst. The demo stops when the adapter reports `finished()` after all four readings.
+
+The adapter is separate from the clock and monitor: `poll(elapsedMs)` returns `std::optional<SensorReading>`, with `std::nullopt` while waiting or after the sequence ends. It never sleeps or reads its own clock. Poll times must be nonnegative and nondecreasing; invalid times throw `std::invalid_argument` without changing adapter state. Scheduling compares elapsed differences rather than adding deadlines, avoiding deadline overflow. Returned readings have `Unknown` validity until the monitor validates them. The demo continues checking silence even when polling returns no reading. The adapter currently has a fixed sensor ID and sequence.
+
+Typically, `SENSOR_MISSING` appears on the first check at or after 1000 ms, followed by `SENSOR_RECOVERED` and `CHECKING` on the first reading. The second reading continues checking, the third starts an alert after about 300 ms of nearby observations, and the fourth clears it outside the default 1 m zone. The required nearby duration is 200 ms, and the maximum sample gap is 500 ms. Actual timestamps vary with operating-system scheduling; gaps longer than 500 ms reset the nearby streak, so a long delay can prevent this alert sequence. This standalone simulation does not connect to hardware or provide a live dashboard feed.
+
 The API call is:
 
 ```cpp
@@ -239,12 +249,14 @@ Events include `CHECKING`, `ALERT_STARTED`, `INSIDE`, `OUTSIDE`, `ALERT_CLEARED`
 | File | Responsibility |
 | --- | --- |
 | `cpp/sensor_reading.h` | Shared measurement and validity types |
+| `cpp/simulated_sensor.h/.cpp` | Nonblocking simulated sensor adapter with caller-supplied elapsed time |
 | `cpp/detector.h/.cpp` | Distance validation and original count-based detector |
 | `cpp/monitor.h/.cpp` | Configurable duration detector, sensor state, structured events |
 | `cpp/replay.h/.cpp` | Replay/config/registry parsing and event formatting |
 | `cpp/main.cpp` | CLI, input/output, selecting the scenario |
 | `cpp/tests.cpp` | C++ validation and state-transition checks |
 | `cpp/registration_demo.cpp` | Expected-sensor silence and first-reading recovery example |
+| `cpp/stream_demo.cpp` | Monotonic clock, periodic silence checks, and simulated-adapter polling |
 | `python/sentry_server.py` | Loopback HTTP API, C++ replay execution, input snapshots, SQLite history |
 | `web/index.html` | Dashboard layout and controls |
 | `web/app.js` | Session loading, playback, freshness display, distance chart, and event filters |
@@ -258,4 +270,4 @@ Events include `CHECKING`, `ALERT_STARTED`, `INSIDE`, `OUTSIDE`, `ALERT_CLEARED`
 
 The C++ monitor is single-threaded and supports individual settings for registered sensors through its API and the replay registry. The dashboard uses saved sensor definitions and still discovers additional sensors from recorded readings. The local service permits one replay at a time and offers only the supplied scenarios; it has no registry editor or upload endpoint. A distance reading is not an object track; multiple objects, direction/position, and matching observations across sensors are not implemented. The state map grows with known sensor IDs. SQLite provides persistent history on this computer; distributed logging, station networking, user accounts, and retention/backup management are not implemented.
 
-Next: run the recovery walkthrough, then design a simulated streaming-input adapter. Define its shared monotonic session clock, milliseconds since startup, and periodic silence checks before implementing elapsed-time calculations. Movement estimation, timestamped camera observations, sensor fusion, and connected stations remain separate milestones. Hardware range, terrain coverage, false-alarm rates, and reliability must eventually be established by field measurements.
+Next: make the simulated sensor ID and reading sequence configurable so the demo can use a second independent source. This is not implemented yet. Movement estimation, timestamped camera observations, sensor fusion, and connected stations remain separate milestones. Hardware range, terrain coverage, false-alarm rates, and reliability must eventually be established by field measurements.

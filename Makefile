@@ -1,9 +1,9 @@
 CXX = clang++
 CXXFLAGS = -std=c++17 -Wall -Wextra -Wpedantic
-SOURCES = cpp/main.cpp cpp/detector.cpp cpp/monitor.cpp cpp/replay.cpp cpp/tests.cpp
+SOURCES = cpp/main.cpp cpp/detector.cpp cpp/monitor.cpp cpp/replay.cpp cpp/simulated_sensor.cpp cpp/tests.cpp
 HEADERS = $(wildcard cpp/*.h)
 
-.PHONY: all test replay long-range registration-demo registered-replay recovery-replay dashboard
+.PHONY: all test replay long-range registration-demo registered-replay recovery-replay stream-demo dashboard
 all: build/sentry
 
 build/sentry: $(SOURCES) $(HEADERS) Makefile
@@ -33,6 +33,13 @@ registered-replay: build/sentry
 
 recovery-replay: build/sentry
 	./build/sentry --sensors data/registered_sensors.conf --replay data/registered_recovery_replay.txt
+
+build/stream_demo: cpp/stream_demo.cpp cpp/simulated_sensor.cpp cpp/detector.cpp cpp/monitor.cpp cpp/replay.cpp $(HEADERS) Makefile
+	mkdir -p build
+	$(CXX) $(CXXFLAGS) -pthread cpp/stream_demo.cpp cpp/simulated_sensor.cpp cpp/detector.cpp cpp/monitor.cpp cpp/replay.cpp -o $@
+
+stream-demo: build/stream_demo
+	./build/stream_demo
 
 dashboard: build/sentry
 	python3 python/sentry_server.py
