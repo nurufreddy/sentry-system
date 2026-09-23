@@ -13,3 +13,18 @@
 .zone-key.multiple{height:0;background:none;border-style:dashed;margin-top:6px}
 .note-right{flex-shrink:0}
 @media(max-width:650px){.sensor-settings{font-size:8px;gap:6px 12px}.sensor-distance small{max-width:130px;line-height:1.5}.legend{font-size:9px}}
+
+.stream-controls{border-top:1px solid var(--line);margin-top:18px;padding:20px 23px;grid-column:1 / -1}
+.stream-controls h3{font-size:13px;margin:0 0 8px}
+.stream-description,.stream-status,.stream-error{font-size:10px;line-height:1.6;margin:9px 0;color:var(--muted)}
+.stream-actions{display:flex;flex-wrap:wrap;gap:8px;margin:13px 0}
+.stream-actions button{flex:1 1 110px;min-height:35px}
+.stream-actions .stop-button{color:var(--amber);border-color:#f1c17a50}
+.stream-error{color:#ffb8af;overflow-wrap:anywhere}
+.stream-link{padding:0;border:0;background:none;color:var(--accent);font-size:10px;text-decoration:underline;text-underline-offset:3px}
+.session-status{margin:0 23px 14px;padding:10px 12px;border:1px solid #82c7d233;border-radius:4px;background:#82c7d209;color:var(--cyan);font-size:10px;line-height:1.6;overflow-wrap:anywhere}
+.session-status.failed{color:#ffb8af;background:#f08e8308;border-color:#f08e8333}
+.timeline-label{flex-wrap:wrap;line-height:1.5}
+.simulation-badge{white-space:nowrap}
+@media(max-width:920px){.stream-controls{margin-top:8px;padding-top:18px;padding-bottom:6px}}
+@media(max-width:650px){.stream-controls{padding:18px 17px;margin-top:17px}.session-status{margin:0 17px 12px}.simulation-badge{white-space:normal;max-width:105px}.stream-actions button{min-height:40px}}

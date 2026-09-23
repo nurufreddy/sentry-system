@@ -6,6 +6,8 @@
 #include <array>
 #include <cerrno>
 #include <chrono>
+#include <csignal>
+#include <iomanip>
 #include <iostream>
 #include <optional>
 #include <sstream>
@@ -23,6 +25,52 @@ using std::chrono::milliseconds;
 using std::cout;
 
 namespace {
+volatile std::sig_atomic_t stopSignal = 0;
+
+void requestStop(int signal) {
+    stopSignal = signal;
+}
+
+std::array<SimulatedSensorConfig, 2> sourceConfigs() {
+    return {SimulatedSensorConfig{},
+            SimulatedSensorConfig{"south", {2.5, 2.4, 2.3, 2.2, 2.1, 2.0, 2.2, 2.4}, 0, 250}};
+}
+
+void describe() {
+    const MonitorConfig config;
+    const auto sources = sourceConfigs();
+    const auto writeConfig = [&] {
+        cout << "{\"min_distance_m\":" << config.minDistanceMeters
+             << ",\"max_distance_m\":" << config.maxDistanceMeters
+             << ",\"zone_m\":" << config.zoneMeters
+             << ",\"required_duration_ms\":" << config.requiredDurationMs
+             << ",\"max_sample_gap_ms\":" << config.maxSampleGapMs
+             << ",\"missing_after_ms\":" << config.missingAfterMs << '}';
+    };
+    cout << std::setprecision(17) << "{\"profile\":\"two-sensor\",\"timestamp_unit\":\"ms\",\"config\":";
+    writeConfig();
+    cout << ",\"sensors\":[";
+    for (std::size_t i = 0; i < sources.size(); ++i) {
+        if (i) cout << ',';
+        cout << "{\"sensor_id\":\"" << sources[i].sensorId << "\",\"registered_at_ms\":0,\"config\":";
+        writeConfig();
+        cout << '}';
+    }
+    cout << "],\"sources\":[";
+    for (std::size_t i = 0; i < sources.size(); ++i) {
+        if (i) cout << ',';
+        const auto& source = sources[i];
+        cout << "{\"sensor_id\":\"" << source.sensorId << "\",\"first_reading_ms\":" << source.firstReadingMs
+             << ",\"sample_interval_ms\":" << source.sampleIntervalMs << ",\"distances_m\":[";
+        for (std::size_t j = 0; j < source.distancesMeters.size(); ++j) {
+            if (j) cout << ',';
+            cout << source.distancesMeters[j];
+        }
+        cout << "]}";
+    }
+    cout << "]}\n";
+}
+
 // Exclusive creation protects existing history, including symlink targets.
 class EventCsvLog {
 public:
@@ -85,15 +133,13 @@ std::optional<std::string> eventPath(int argc, char* argv[]) {
         const std::string path = argv[2];
         if (!path.empty() && path.rfind("--", 0) != 0) return path;
     }
-    throw std::invalid_argument("Usage: stream_demo [--events NEW_CSV] or stream_demo --help");
+    throw std::invalid_argument("Usage: stream_demo [--events NEW_CSV], stream_demo --help, or stream_demo --describe");
 }
 
-void runDemo(const std::optional<std::string>& path) {
-    const SimulatedSensorConfig southConfig{
-        "south", {2.5, 2.4, 2.3, 2.2, 2.1, 2.0, 2.2, 2.4}, 0, 250
-    };
+int runDemo(const std::optional<std::string>& path) {
+    const auto configs = sourceConfigs();
     std::array<SimulatedSensor, 2> sensors{
-        SimulatedSensor{}, SimulatedSensor{southConfig}
+        SimulatedSensor{configs[0]}, SimulatedSensor{configs[1]}
     };
     const MonitorConfig monitorConfig;
     Monitor monitor(monitorConfig);
@@ -118,7 +164,7 @@ void runDemo(const std::optional<std::string>& path) {
 
     cout << "north and south registered; starting simulated streams..." << std::endl;
 
-    while (true) {
+    while (!stopSignal) {
         const auto elapsedMs = std::chrono::duration_cast<milliseconds>(
             Clock::now() - start).count();
 
@@ -150,7 +196,12 @@ void runDemo(const std::optional<std::string>& path) {
     }
 
     if (log) log->finish();
+    if (stopSignal) {
+        cout << "Stream demo stopped by request." << std::endl;
+        return 128 + stopSignal;
+    }
     cout << "Observation complete; stream demo stopped." << std::endl;
+    return 0;
 }
 }
 
@@ -160,11 +211,19 @@ int main(int argc, char* argv[]) {
             cout << "Usage: stream_demo [--events NEW_CSV]\n"
                  << "Run two simulated sensors and observe silence after their inputs end.\n"
                  << "--events creates a new CSV using the replay event schema.\n"
+                 << "--describe prints the simulation profile as JSON without starting a run.\n"
                  << "The parent directory must exist; existing paths are refused.\n";
             return 0;
         }
-        runDemo(eventPath(argc, argv));
-        return 0;
+        if (argc == 2 && std::string{argv[1]} == "--describe") {
+            describe();
+            return 0;
+        }
+        const auto path = eventPath(argc, argv);
+        if (std::signal(SIGTERM, requestStop) == SIG_ERR || std::signal(SIGINT, requestStop) == SIG_ERR) {
+            throw std::runtime_error("Cannot install stream shutdown handlers");
+        }
+        return runDemo(path);
     } catch (const std::exception& error) {
         std::cerr << "stream_demo: " << error.what() << '\n';
         return 1;

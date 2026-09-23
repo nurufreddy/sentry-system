@@ -18,18 +18,19 @@
   <main id="overview">
     <header class="topbar"><div class="breadcrumb">Workspace <span>/</span> <strong>Overview</strong></div><div class="topbar-right"><span id="connection" class="connection">Connecting</span><button id="refresh" class="icon-button" aria-label="Refresh dashboard">↻</button></div></header>
     <div class="page">
-      <div class="page-heading"><div><p class="eyebrow">SENSOR OPERATIONS</p><h1>Monitoring console<span>.</span></h1><p class="subtitle">One place to observe, replay, and understand your system.</p></div><span class="simulation-badge"><span class="status-dot"></span> SIMULATION</span></div>
+      <div class="page-heading"><div><p class="eyebrow">SENSOR OPERATIONS</p><h1>Monitoring console<span>.</span></h1><p class="subtitle">Observe simulated inputs and review saved sessions.</p></div><span class="simulation-badge"><span class="status-dot"></span><span id="simulation-label">SIMULATION</span></span></div>
       <div id="error" class="error-banner" role="alert" hidden></div>
       <div class="metrics" aria-label="Session summary">
         <article class="metric"><span class="metric-title">Known sensors <span>◈</span></span><strong id="metric-sensors">—</strong><span class="metric-foot">Expected or observed by this time</span></article>
-        <article class="metric"><span class="metric-title">Active alerts <span>△</span></span><strong id="metric-alerts">—</strong><span class="metric-foot">At the playback position</span></article>
+        <article class="metric"><span class="metric-title">Active alerts <span>△</span></span><strong id="metric-alerts">—</strong><span class="metric-foot">At the displayed session time</span></article>
         <article class="metric"><span class="metric-title">Sensor issues <span>⌁</span></span><strong id="metric-issues">—</strong><span class="metric-foot">Invalid, missing, or stale</span></article>
-        <article class="metric"><span class="metric-title">Recorded events <span>≡</span></span><strong id="metric-events">—</strong><span class="metric-foot">Complete session history</span></article>
+        <article class="metric"><span class="metric-title">Recorded events <span>≡</span></span><strong id="metric-events">—</strong><span class="metric-foot">Saved in this session</span></article>
       </div>
       <div class="work-grid">
         <section class="panel plot-panel" aria-labelledby="plot-title">
           <div class="panel-heading"><div><p class="eyebrow">OBSERVATIONS</p><h2 id="plot-title">Distance over time</h2></div><div id="legend" class="legend"></div></div>
-          <div id="chart" class="chart"><div class="chart-empty"><div class="empty-cross">+</div><h3>Your workspace is ready</h3><p>Run a scenario to see sensor observations here.</p></div></div>
+          <p id="session-status" class="session-status" role="status" hidden></p>
+          <div id="chart" class="chart"><div class="chart-empty"><div class="empty-cross">+</div><h3>Your workspace is ready</h3><p>Start a simulation or run a replay scenario.</p></div></div>
           <div class="chart-note"><span id="zone-key" class="zone-key"></span><span id="zone-note">Shaded area is inside the monitoring zone</span><span class="note-right">Distance only · no position data</span></div>
           <div class="playback">
             <button id="play" class="play-button" disabled aria-label="Play replay">▶</button>
@@ -44,9 +45,17 @@
           <dl id="scenario-config" class="config-list"></dl>
           <button id="run" class="primary-button" disabled>Run scenario <span>↗</span></button>
           <p class="scenario-note">Each run is saved locally. Ranges are simulation settings, not hardware capability.</p>
+          <section class="stream-controls" aria-labelledby="stream-title">
+            <p class="eyebrow">LIVE SIMULATION</p><h3 id="stream-title">Stream simulated sensors</h3>
+            <p class="stream-description">North and south report over about three seconds. Events are saved as they arrive.</p>
+            <div class="stream-actions"><button id="start-stream" class="secondary-button" disabled>Start live simulation</button><button id="stop-stream" class="secondary-button stop-button" disabled>Stop simulation</button></div>
+            <p id="stream-status" class="stream-status" role="status">Connecting to the local service…</p>
+            <button id="open-stream" class="stream-link" hidden>View active simulation</button>
+            <p id="stream-error" class="stream-error" role="alert" hidden></p>
+          </section>
         </section>
       </div>
-      <section class="sensor-section" aria-labelledby="sensors-title"><div class="section-heading"><h2 id="sensors-title">Sensor status <span id="sensor-total" class="count-badge">0</span></h2><span class="section-caption">Recorded state at playback position</span></div><div id="sensors" class="sensor-grid"><div class="empty-sensors">Sensors will appear when you run your first scenario.</div></div></section>
+      <section class="sensor-section" aria-labelledby="sensors-title"><div class="section-heading"><h2 id="sensors-title">Sensor status <span id="sensor-total" class="count-badge">0</span></h2><span id="sensor-caption" class="section-caption">Recorded state at playback position</span></div><div id="sensors" class="sensor-grid"><div class="empty-sensors">Sensors will appear when a session is selected.</div></div></section>
       <section id="event-history" class="panel event-panel" aria-labelledby="event-title">
         <div class="panel-heading"><div><p class="eyebrow">SESSION ACTIVITY</p><h2 id="event-title">Event history <span id="event-count" class="count-badge">0</span></h2></div><a id="export" class="secondary-button disabled" aria-disabled="true">↓ Export session CSV</a></div>
         <div class="filters"><div><label for="sensor-filter" class="sr-only">Filter by sensor</label><select id="sensor-filter"><option value="all">All sensors</option></select><label for="event-filter" class="sr-only">Filter by event type</label><select id="event-filter"><option value="all">All events</option><option value="alerts">Alert transitions</option><option value="health">Sensor health</option></select></div><span id="session-label">No session selected</span></div>

@@ -15,12 +15,15 @@ import json
 import math
 from pathlib import Path
 import re
+import signal
 import sqlite3
 import subprocess
 import tempfile
 import threading
 from urllib.parse import urlsplit
 import uuid
+
+from sentry_stream import StreamBusy, StreamManager, StreamNotFound
 
 ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_CONFIG = {
@@ -156,7 +159,7 @@ class Store:
                     event_count INTEGER NOT NULL, alert_count INTEGER NOT NULL,
                     config_json TEXT NOT NULL, source_hash TEXT NOT NULL,
                     engine_hash TEXT NOT NULL, sensors_json TEXT NOT NULL DEFAULT '[]',
-                    registry_hash TEXT
+                    registry_hash TEXT, stream_json TEXT
                 );
                 CREATE TABLE IF NOT EXISTS events (
                     run_id TEXT NOT NULL REFERENCES runs(id), seq INTEGER NOT NULL,
@@ -169,6 +172,8 @@ class Store:
                 connection.execute("ALTER TABLE runs ADD COLUMN sensors_json TEXT NOT NULL DEFAULT '[]'")
             if "registry_hash" not in columns:
                 connection.execute("ALTER TABLE runs ADD COLUMN registry_hash TEXT")
+            if "stream_json" not in columns:
+                connection.execute("ALTER TABLE runs ADD COLUMN stream_json TEXT")
             connection.commit()
         finally:
             connection.close()
@@ -184,6 +189,9 @@ class Store:
         result = dict(row)
         result["config"] = json.loads(result.pop("config_json"))
         result["sensors"] = json.loads(result.pop("sensors_json"))
+        stream = result.pop("stream_json")
+        if stream is not None:
+            result.update(json.loads(stream))
         return result
 
     def save(self, metadata, events):
@@ -192,12 +200,15 @@ class Store:
             with connection:
                 connection.execute("""INSERT INTO runs (
                     id, scenario_id, title, created_at, duration_ms, event_count, alert_count,
-                    config_json, source_hash, engine_hash, sensors_json, registry_hash
-                ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)""", (
+                    config_json, source_hash, engine_hash, sensors_json, registry_hash, stream_json
+                ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)""", (
                     metadata["id"], metadata["scenario_id"], metadata["title"], metadata["created_at"],
                     metadata["duration_ms"], len(events), metadata["alert_count"],
                     json.dumps(metadata["config"]), metadata["source_hash"], metadata["engine_hash"],
                     json.dumps(metadata.get("sensors", [])), metadata.get("registry_hash"),
+                    json.dumps({key: metadata.get(key) for key in (
+                        "kind", "status", "error", "ended_at", "sources", "profile"
+                    )}, allow_nan=False) if metadata.get("kind") == "stream" else None,
                 ))
                 connection.executemany("INSERT INTO events VALUES (?,?,?)", [
                     (metadata["id"], e["seq"], json.dumps(e, allow_nan=False)) for e in events
@@ -216,6 +227,8 @@ class Store:
     def get(self, run_id):
         connection = self.connect()
         try:
+            # Metadata and event rows must describe the same committed prefix.
+            connection.execute("BEGIN")
             row = connection.execute("SELECT * FROM runs WHERE id=?", (run_id,)).fetchone()
             if row is None:
                 return None
@@ -226,12 +239,83 @@ class Store:
         finally:
             connection.close()
 
+    def append_stream(self, run_id, events):
+        if not events:
+            return
+        connection = self.connect()
+        try:
+            with connection:
+                connection.execute("BEGIN IMMEDIATE")
+                row = connection.execute("SELECT * FROM runs WHERE id=?", (run_id,)).fetchone()
+                if row is None or row["stream_json"] is None:
+                    raise ValueError("Streaming session not found")
+                if json.loads(row["stream_json"])["status"] != "running":
+                    raise ValueError("Streaming session is no longer running")
+                timestamp = row["duration_ms"]
+                for offset, event in enumerate(events):
+                    if type(event["seq"]) is not int or event["seq"] != row["event_count"] + offset:
+                        raise ValueError("Streaming events must have contiguous sequence numbers")
+                    if type(event["timestamp_ms"]) is not int or event["timestamp_ms"] < timestamp:
+                        raise ValueError("Streaming timestamps must be nonnegative and ordered")
+                    timestamp = event["timestamp_ms"]
+                connection.executemany("INSERT INTO events VALUES (?,?,?)", [
+                    (run_id, event["seq"], json.dumps(event, allow_nan=False)) for event in events
+                ])
+                connection.execute("""UPDATE runs SET event_count=event_count+?,
+                    alert_count=alert_count+?, duration_ms=? WHERE id=?""", (
+                    len(events), sum(event["event"] == "ALERT_STARTED" for event in events),
+                    timestamp, run_id,
+                ))
+        finally:
+            connection.close()
+
+    def finish_stream(self, run_id, status, error=None):
+        if status not in {"completed", "stopped", "failed"}:
+            raise ValueError("Invalid terminal streaming state")
+        connection = self.connect()
+        try:
+            with connection:
+                connection.execute("BEGIN IMMEDIATE")
+                row = connection.execute("SELECT stream_json FROM runs WHERE id=?", (run_id,)).fetchone()
+                if row is None or row["stream_json"] is None:
+                    raise ValueError("Streaming session not found")
+                metadata = json.loads(row["stream_json"])
+                if metadata["status"] != "running":
+                    return
+                metadata.update(status=status, error=error,
+                                ended_at=datetime.now(timezone.utc).isoformat(timespec="milliseconds"))
+                connection.execute("UPDATE runs SET stream_json=? WHERE id=?", (json.dumps(metadata), run_id))
+        finally:
+            connection.close()
+
+    def recover_streams(self):
+        # Called only after exclusive ownership of this database is established.
+        connection = self.connect()
+        try:
+            with connection:
+                connection.execute("BEGIN IMMEDIATE")
+                rows = connection.execute("SELECT id, stream_json FROM runs WHERE stream_json IS NOT NULL").fetchall()
+                for row in rows:
+                    metadata = json.loads(row["stream_json"])
+                    if metadata["status"] == "running":
+                        metadata.update(status="failed", error="Service interrupted before the stream finished",
+                                        ended_at=datetime.now(timezone.utc).isoformat(timespec="milliseconds"))
+                        connection.execute("UPDATE runs SET stream_json=? WHERE id=?",
+                                           (json.dumps(metadata), row["id"]))
+        finally:
+            connection.close()
+
 
 class Application:
-    def __init__(self, database, engine=None):
+    def __init__(self, database, engine=None, stream_engine=None):
         self.store = Store(database)
         self.engine = Path(engine or ROOT / "build/sentry")
         self.run_lock = threading.Lock()
+        self.streams = StreamManager(self.store, self.run_lock,
+                                     Path(stream_engine or ROOT / "build/stream_demo"), ROOT, parse_events)
+
+    def close(self):
+        self.streams.close()
 
     def run(self, scenario_id):
         scenario = SCENARIOS[scenario_id]
@@ -321,7 +405,10 @@ def create_server(app, port=8765):
                 if path == "/api/runs":
                     return self.send_json(200, {"runs": app.store.list_runs()})
                 if path == "/api/health":
-                    return self.send_json(200, {"status": "ready" if app.engine.is_file() else "engine_missing", "mode": "simulation"})
+                    return self.send_json(200, {"status": "ready" if app.engine.is_file() else "engine_missing",
+                                                "mode": "simulation", "stream_engine_available": app.streams.engine.is_file()})
+                if path == "/api/streams/active":
+                    return self.send_json(200, {"run": app.streams.active()})
                 match = re.fullmatch(r"/api/runs/([0-9a-f]{32})(/events.csv)?", path)
                 if match:
                     run = app.store.get(match[1])
@@ -355,7 +442,9 @@ def create_server(app, port=8765):
             origin = self.headers.get("Origin")
             if origin and origin != f'http://{self.headers.get("Host")}':
                 return self.send_json(403, {"error": "Cross-origin requests are not allowed"})
-            if urlsplit(self.path).path != "/api/runs":
+            path = urlsplit(self.path).path
+            stop = re.fullmatch(r"/api/streams/([0-9a-f]{32})/stop", path)
+            if path not in {"/api/runs", "/api/streams"} and not stop:
                 return self.send_json(404, {"error": "Not found"})
             if self.headers.get("Content-Type", "").split(";", 1)[0] != "application/json":
                 return self.send_json(415, {"error": "Send application/json"})
@@ -364,6 +453,19 @@ def create_server(app, port=8765):
                 if not 0 < length <= 4096:
                     return self.send_json(400, {"error": "Invalid request size"})
                 body = json.loads(self.rfile.read(length))
+                if path != "/api/runs":
+                    if not isinstance(body, dict) or body:
+                        return self.send_json(400, {"error": "Supply an empty JSON object"})
+                    try:
+                        result = app.streams.stop(stop[1]) if stop else app.streams.start()
+                        return self.send_json(202, result)
+                    except StreamNotFound:
+                        return self.send_json(404, {"error": "Streaming session not found"})
+                    except StreamBusy as error:
+                        return self.send_json(409, {"error": str(error)})
+                    except (RuntimeError, OSError, ValueError, sqlite3.Error, subprocess.TimeoutExpired) as error:
+                        self.log_error("Stream failed: %s", error)
+                        return self.send_json(500, {"error": str(error)[:1000]})
                 if not isinstance(body, dict) or set(body) != {"scenario_id"}:
                     return self.send_json(400, {"error": "Supply only scenario_id"})
                 scenario_id = body["scenario_id"]
@@ -372,7 +474,7 @@ def create_server(app, port=8765):
             except (ValueError, UnicodeDecodeError):
                 return self.send_json(400, {"error": "Invalid JSON request"})
             if not app.run_lock.acquire(blocking=False):
-                return self.send_json(409, {"error": "Another replay is running. Try again shortly."})
+                return self.send_json(409, {"error": "Another session is running. Try again shortly."})
             try:
                 result = app.run(scenario_id)
                 return self.send_json(201, result)
@@ -382,7 +484,20 @@ def create_server(app, port=8765):
             finally:
                 app.run_lock.release()
 
-    return ThreadingHTTPServer(("127.0.0.1", port), Handler)
+    class LocalServer(ThreadingHTTPServer):
+        def server_close(self):
+            try:
+                super().server_close()
+            finally:
+                app.close()
+
+    server = LocalServer(("127.0.0.1", port), Handler)
+    try:
+        app.streams.activate()
+    except BaseException:
+        server.server_close()
+        raise
+    return server
 
 
 def main():
@@ -398,6 +513,10 @@ def main():
     server = create_server(app, args.port)
     print(f"Sentry console: http://127.0.0.1:{server.server_address[1]}", flush=True)
     print(f"Local simulation history: {args.database}", flush=True)
+    def request_shutdown(signum, frame):
+        raise KeyboardInterrupt
+
+    signal.signal(signal.SIGTERM, request_shutdown)
     try:
         server.serve_forever()
     except KeyboardInterrupt:

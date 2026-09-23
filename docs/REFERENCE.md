@@ -9,7 +9,7 @@ make
 make test
 ```
 
-`make test` runs C++ validation, state-transition, and deterministic adapter checks, followed by Python CLI tests for replay and streaming (`tests/test_cli.py` and `tests/test_stream_cli.py`) and HTTP/service integration tests. Assertions must remain enabled; the C++ test build rejects `-DNDEBUG`. The default compiler is Clang; use `make CXX=g++ test` for GCC.
+`make test` runs C++ validation, state-transition, and deterministic adapter checks, followed by Python CLI tests for replay and streaming (`tests/test_cli.py` and `tests/test_stream_cli.py`) and HTTP/service integration tests (`tests/test_server.py` and `tests/test_stream_server.py`). Service checks cover incremental persistence, early stop, failure retention, concurrency, database ownership, restart recovery, and replay compatibility. Assertions must remain enabled; the C++ test build rejects `-DNDEBUG`. The default compiler is Clang; use `make CXX=g++ test` for GCC.
 
 The [Sentry build and tests workflow](../.github/workflows/ci.yml) runs `make test` on Ubuntu 24.04 for pushes to `main` and pull requests targeting `main`. Hosted results are available in the repository's Actions tab.
 
@@ -42,7 +42,7 @@ The executable is `./build/sentry`. `--config`, `--sensors`, and `--events` requ
 | `make registered-replay` | Registered sensors with ticks and no measurements |
 | `make recovery-replay` | Registered sensors recovering and resuming detection |
 | `make stream-demo` | Two simulated sources on a shared elapsed clock, followed by silence observation |
-| `make dashboard` | Build the engine and start the local HTTP service |
+| `make dashboard` | Build both executables and start the local HTTP service |
 
 With no arguments, the CLI accepts distance values from standard input. This count-based mode accepts 0.02–4.0 m, treats values below 1.0 m as nearby, and starts an alert after three consecutive valid nearby readings. Displayed timestamps advance by synthetic 100 ms steps. Nonnumeric input, including `q`, ends the loop.
 
@@ -51,6 +51,7 @@ With no arguments, the CLI accepts distance values from standard input. This cou
 ```text
 stream_demo
 stream_demo --help
+stream_demo --describe
 stream_demo --events NEW_CSV
 ```
 
@@ -61,11 +62,13 @@ make build/stream_demo
 ./build/stream_demo --events build/stream-events.csv
 ```
 
-`--events` requires a new output path whose parent directory already exists. The file is created exclusively before the simulation starts; an existing path, including a symbolic link, is refused without changing its contents. Choose a new filename for another run. The executable supports no other options; `--help` must appear alone.
+`--events` requires a new output path whose parent directory already exists. The file is created exclusively before the simulation starts; an existing path, including a symbolic link, is refused without changing its contents. Choose a new filename for another run. Both `--help` and `--describe` must appear alone.
+
+`--describe` prints JSON without starting a simulation or creating a log. It identifies the `two-sensor` profile, `timestamp_unit: "ms"`, effective monitor `config`, registered `sensors`, and `sources` with IDs, first-reading offsets, sample intervals, and distance sequences. Description and execution use the same C++ configuration factory. The service reads this descriptor from its executable snapshot to record the actual profile used.
 
 With logging enabled, the terminal still receives its normal output. The CSV contains the header and monitor events in emission order, using the shared [event schema](#event-csv). Events from both clock checks and readings are included with their actual session timestamps. Startup, completion, and observation-progress messages are terminal output only.
 
-Exit status is `0` after a successful run or `--help`, and `1` for invalid arguments or file creation, write, or close failures. A failure after creation may leave a partial CSV; preserve it for diagnosis and select a new path for a retry. A successful close does not guarantee durability across power loss.
+Exit status is `0` after a successful run, `--help`, or `--describe`, and `1` for invalid arguments or runtime/output failures. `SIGTERM` and `SIGINT` request a graceful stop: the loop stops, the log closes, and the executable returns `143` or `130`, respectively. Stopping does not invent measurements or health/alert transitions. A failure after creation may leave a partial CSV; preserve it for diagnosis and select a new path for a retry. A successful close does not guarantee durability across power loss.
 
 ## Timestamped replay format
 
@@ -194,7 +197,7 @@ SimulatedSensor south(SimulatedSensorConfig{
 
 When **both** adapters report `finished()`, normally around 1750 ms or later, the demo records that elapsed time and prints `Both simulated streams finished; observing silence for 1000 ms...`. It keeps advancing the monitor clock and polling about every 50 ms for another `monitorConfig.missingAfterMs` (1000 ms with the shared defaults). The final clock check happens before stopping. Adapter completion means no more readings are scheduled; it does not set sensor health or create a final reading. Each sensor becomes missing according to its own last actual reading time. The demo ends with `Observation complete; stream demo stopped.`, normally around 2750 ms or later.
 
-Typically, north becomes missing at or after 1000 ms, recovers and starts checking at or after 1200 ms, starts an alert around 1500 ms, and clears it around 1650 ms. South supplies outside readings from the first poll and normally stays healthy without an alert while its sequence runs. During the observation period, north becomes missing around 2650 ms and south around 2750 ms. Both use the default 1 m zone, 200 ms required nearby duration, and 500 ms maximum sample gap; their zones become unknown once the gap exceeds 500 ms, before the 1000 ms missing timeout. Silence preserves any active alert, although both alerts are off in this example after the outside readings. Actual timestamps vary with operating-system scheduling; long gaps can reset the nearby streak and prevent north's alert sequence. This standalone simulation does not connect to hardware or provide a live dashboard feed.
+Typically, north becomes missing at or after 1000 ms, recovers and starts checking at or after 1200 ms, starts an alert around 1500 ms, and clears it around 1650 ms. South supplies outside readings from the first poll and normally stays healthy without an alert while its sequence runs. During the observation period, north becomes missing around 2650 ms and south around 2750 ms. Both use the default 1 m zone, 200 ms required nearby duration, and 500 ms maximum sample gap; their zones become unknown once the gap exceeds 500 ms, before the 1000 ms missing timeout. Silence preserves any active alert, although both alerts are off in this example after the outside readings. Actual timestamps vary with operating-system scheduling; long gaps can reset the nearby streak and prevent north's alert sequence. The command-line run is independent of the service. The dashboard starts its own instance of the same simulation; neither path connects to physical hardware.
 
 Register a sensor through the C++ API:
 
@@ -219,7 +222,7 @@ Columns: `timestamp_ms`, `sensor_id`, `event`, `distance_m`, `validity`, `health
 
 Events include `CHECKING`, `ALERT_STARTED`, `INSIDE`, `OUTSIDE`, `ALERT_CLEARED`, `SENSOR_ERROR`, `SENSOR_MISSING`, `SENSOR_RECOVERED`, and `INPUT_REJECTED`. Timeout rows have no distance; rejected readings retain their supplied timestamps for diagnosis. Non-finite distances are written as textual `nan`/`inf` values with `NON_FINITE` validity. Recovery and its resulting zone/alert transition may appear as two events at the same time.
 
-Streaming logs use this same parser-compatible schema, but the service and dashboard do not yet offer CSV import or live streaming sessions. A standalone CSV contains events, not the full session configuration and provenance metadata stored for service-managed replays.
+The service incrementally reads this schema from the streaming child it owns. Standalone CSV import is not supported. A standalone CSV contains events, not the full session configuration and provenance metadata stored for service-managed sessions.
 
 ## Dashboard and local history
 
@@ -227,7 +230,11 @@ Streaming logs use this same parser-compatible schema, but the service and dashb
 make dashboard
 ```
 
-Open [http://127.0.0.1:8765](http://127.0.0.1:8765) in a browser. Keep the terminal running; press **Ctrl+C** there to stop the service. `make dashboard` rebuilds the C++ engine when needed before starting Python.
+Open [http://127.0.0.1:8765](http://127.0.0.1:8765) in a browser. Keep the terminal running; press **Ctrl+C** there to stop the service. `make dashboard` rebuilds both C++ executables when needed before starting Python.
+
+Select **Start live simulation** to run the two-sensor profile. North and south appear from registration time 0; the display follows persisted engine events for roughly three seconds. **Stop simulation** requests an early stop and preserves saved events. The session status becomes `completed`, `stopped`, or `failed`; the history remains available for playback and CSV export. Starting another stream or replay is disabled while a stream runs.
+
+While running, the browser polls about every 200 ms and labels the display **State at latest saved event**. Its clock follows the latest persisted event timestamp, not elapsed browser time. Playback controls and browser CSV export become available after the stream ends. Reloading the page discovers an active stream; losing the browser connection does not stop the simulation. Failed updates leave the last saved state visible and retry automatically.
 
 Choose **Perimeter watch**, **Long-range simulation**, **Expected sensors**, or **Sensor recovery**, then select **Run scenario**. The service runs the C++ replay, saves its results, and starts browser playback of the recorded session. The dashboard provides:
 
@@ -243,16 +250,20 @@ The browser marks a reading stale when the playback cursor is more than that sen
 
 **Sensor recovery** supplies first readings at 1.6 seconds after both sensors have become Missing. Both sensors recover, but north's alert waits until 1.8 seconds, after nearby readings span the required 200 ms. An outside reading clears it at 1.9 seconds. The recovery scenario table above lists the expected transitions.
 
-History is stored in `build/sentry.sqlite3`. The session list shows the newest 100 runs; older runs remain in the database and can be opened through a saved `?run=...` URL. The creation date uses calendar time, while readings and playback use the simulated session clock. A final `TICK` contributes to playback duration even if it emits no event. Startup migrates older databases without deleting saved runs or events. Older sessions have no registered definitions and continue to use their saved global configuration.
+History is stored in `build/sentry.sqlite3`. The session list shows the newest 100 runs; older runs remain in the database and can be opened through a saved `?run=...` URL. Creation and stream termination dates use calendar time, while readings and playback use the engine's session clock. For replay, a final `TICK` contributes to playback duration even if it emits no event. For streams, `duration_ms` is the latest saved event timestamp and is zero before the first event. Startup migrates older databases without deleting saved runs or events. Older sessions without registered definitions continue to use their saved global configuration.
 
-For each run, the service copies the replay input, optional configuration/registry, and engine executable into a temporary directory before execution. Stored events, effective global and per-sensor settings, and SHA-256 hashes of the replay, executable, and optional registry describe those same snapshots. Sensor definitions are saved only after the C++ engine validates the inputs and completes the replay. The temporary copies are removed afterward; the database retains results and metadata, not a source/binary archive. Failed replays are not saved as completed sessions.
+For each replay, the service copies the input, optional configuration/registry, and executable into a temporary directory before execution. Stored events, effective global and per-sensor settings, and SHA-256 hashes of the replay, executable, and optional registry describe those same snapshots. Sensor definitions are saved only after the C++ engine validates the inputs and completes the replay. Failed replays are not saved as completed sessions.
+
+For a stream, the service snapshots the executable and validates its `--describe` output before creating a `running` session. It saves effective settings, registered sensors, source schedules, the executable hash, and a SHA-256 hash of the exact descriptor output bytes. Complete validated CSV records are appended in order; each append commits its event and updated counts together. Failed or stopped streams retain the valid prefix already committed. Temporary copies are removed after execution; the database retains results and metadata, not a source/binary archive.
+
+Only one server may own a database, enforced with an advisory lock at `<resolved database path>.stream.lock`. The lock file may remain after shutdown; ownership is the operating-system lock, not the file's existence. Normal shutdown stops and reaps the active child. After an abrupt interruption, the next owning server marks unfinished streams `failed` with an interruption reason and preserves their committed events. It does not resume them. The current worker enforces a 15-second runtime limit and checks 1 MiB limits for event and diagnostic output files.
 
 The HTTP server binds only to `127.0.0.1`, checks local Host headers, and rejects cross-origin writes. It is a local development service with no user authentication or production deployment support. Playback does not read live hardware.
 
 To choose another port or history file after building:
 
 ```bash
-make
+make build/sentry build/stream_demo
 python3 python/sentry_server.py --port 8766 --database build/alternate-history.sqlite3
 ```
 
@@ -262,13 +273,31 @@ The dashboard uses the following endpoints on the same local server:
 
 | Method and path | Result |
 | --- | --- |
-| `GET /api/health` | Engine-file availability and simulation mode |
+| `GET /api/health` | Replay-engine `status` (`ready` or `engine_missing`), boolean `stream_engine_available`, and `mode: "simulation"` |
 | `GET /api/scenarios` | Available scenario IDs, descriptions, defaults, and expected sensor definitions |
 | `POST /api/runs` | Execute a scenario and save a session; JSON body with `scenario_id` set to `proximity`, `long-range`, `registered`, or `recovery` |
+| `POST /api/streams` | Start the fixed two-sensor simulation; JSON body `{}`; return `202` with the initial session |
+| `GET /api/streams/active` | `{ "run": <session or null> }` for the stream currently owned by this server |
+| `POST /api/streams/{id}/stop` | Request stop; JSON body `{}`; return `202` with the current session snapshot |
 | `GET /api/runs` | Newest 100 sessions with metadata |
 | `GET /api/runs/{id}` | One saved session with ordered events |
-| `GET /api/runs/{id}/events.csv` | Download the complete saved event history |
+| `GET /api/runs/{id}/events.csv` | Download all committed events; for a running stream this is the current saved prefix |
 
-Run creation returns `201` on success and `409` if another replay is running. Scenario IDs are restricted to the supplied examples; the API does not accept arbitrary paths or commands. Non-finite measurements use JSON `null` for `distance_m` while `distance_raw` retains their original CSV text for export.
+Replay creation returns `201` on success. Replay and stream creation return `409` while either execution type holds the shared run lock. Stream start and stop are asynchronous; poll the session endpoint until `status` is terminal. Repeating stop for a terminal stream returns its unchanged result. An unknown stream ID returns `404`; attempting to stop a replay returns `409`. Stream POST requests require an empty JSON object: additional fields return `400`, and a non-JSON content type returns `415`. Startup errors return `500`; failures after a stream is created are recorded on that session.
+
+Scenario IDs are restricted to the supplied examples; the API does not accept arbitrary paths, commands, or stream configuration. Non-finite measurements use JSON `null` for `distance_m` while `distance_raw` retains their original CSV text for export.
 
 Session metadata includes `sensors`, a list of `{sensor_id, registered_at_ms, config}` definitions, and `registry_hash`, which is null when no registry was supplied. Unlisted sensor IDs use the session's global `config`. CSV export remains an event log; it does not add rows for definitions or invent observations for silent sensors.
+
+Streaming sessions add the following fields. Existing replay sessions retain their metadata shape and have no streaming lifecycle fields.
+
+| Field | Meaning |
+| --- | --- |
+| `kind` | `"stream"` |
+| `status` | `"running"`, `"completed"`, `"stopped"`, or `"failed"` |
+| `error` | Failure reason, or `null` |
+| `ended_at` | UTC calendar timestamp when finalized or recovered, or `null` while running |
+| `profile` | `"two-sensor"` |
+| `sources` | Source definitions with `sensor_id`, `first_reading_ms`, `sample_interval_ms`, and `distances_m` |
+
+Stream `source_hash` hashes the descriptor output; replay `source_hash` hashes the input replay file. In both cases `engine_hash` identifies the executable snapshot used. Events have contiguous zero-based `seq` values and stream timestamps are nondecreasing; multiple transitions at the same timestamp retain engine emission order.

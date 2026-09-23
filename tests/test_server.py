@@ -1,5 +1,6 @@
 """Local service integration tests: HTTP -> C++ -> SQLite -> HTTP."""
 import csv
+from contextlib import closing
 import hashlib
 import http.client
 import io
@@ -301,7 +302,7 @@ class ServerTests(unittest.TestCase):
                         registry.write_text(text)
                     self.assertEqual(self.request("POST", "/api/runs", {"scenario_id": "bad-registry"})[0], 500)
                     self.assertEqual(self.request("GET", "/api/runs")[1]["runs"], [])
-        with sqlite3.connect(self.database) as connection:
+        with closing(sqlite3.connect(self.database)) as connection, connection:
             self.assertEqual(connection.execute("SELECT COUNT(*) FROM events").fetchone()[0], 0)
 
     def test_registered_overrides_and_discovered_sensors_use_correct_settings(self):
@@ -343,7 +344,7 @@ class ServerTests(unittest.TestCase):
             "event_count": 1, "alert_count": 0, "config": old_config,
             "source_hash": "b" * 64, "engine_hash": "c" * 64,
         }
-        with sqlite3.connect(legacy_database) as connection:
+        with closing(sqlite3.connect(legacy_database)) as connection, connection:
             connection.executescript("""
                 CREATE TABLE runs (
                     id TEXT PRIMARY KEY, scenario_id TEXT NOT NULL, title TEXT NOT NULL,

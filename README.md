@@ -2,7 +2,7 @@
 
 A C++17 monitoring engine with timestamped simulation, sensor health tracking, and a Python-backed session dashboard.
 
-Sentry maintains independent state for each sensor, detects sustained proximity, and records alert and health transitions. Replay scenarios exercise the same engine used by the streaming simulator; completed replay sessions are stored in SQLite for browser playback and CSV export.
+Sentry maintains independent state for each sensor, detects sustained proximity, and records alert and health transitions. Replay scenarios and streaming simulations use the same monitoring engine. The local service stores sessions in SQLite, displays streaming events as they arrive, and retains them for playback and CSV export.
 
 ## Capabilities
 
@@ -11,6 +11,7 @@ Sentry maintains independent state for each sensor, detects sustained proximity,
 - **Independent sensor settings:** expected-sensor registration and per-sensor configuration, with automatic discovery of additional IDs.
 - **Repeatable simulation:** timestamped replay files and two configurable simulated sources running on a shared monotonic clock.
 - **Streaming event logs:** optional CSV output with actual event timestamps and protection against overwriting existing files.
+- **Live simulated sessions:** start and stop a two-sensor stream from the dashboard, with ordered persistence, explicit completion/failure states, and recovery of interrupted session history.
 - **Session review:** persistent history, event filters, playback controls, distance charts, and complete-session CSV export.
 - **Automated checks:** C++ state-transition and adapter checks, CLI tests, and HTTP/service integration tests.
 
@@ -26,7 +27,9 @@ make test
 make dashboard
 ```
 
-Open [http://127.0.0.1:8765](http://127.0.0.1:8765), select a scenario, and choose **Run scenario**. The service executes the C++ replay, saves the session, and opens its recorded playback. Stop the service with **Ctrl+C**. Local history is stored in `build/sentry.sqlite3` and retained across restarts.
+Open [http://127.0.0.1:8765](http://127.0.0.1:8765) and choose **Start live simulation** to watch a finite two-sensor stream lasting about three seconds. Events are saved while it runs; **Stop simulation** ends it early and retains the events already recorded. After it ends, reopen the session for playback or CSV export.
+
+For a recorded scenario, select an example and choose **Run scenario**. The service executes the C++ replay and opens its saved playback. Stop the service with **Ctrl+C**. Local history is stored in `build/sentry.sqlite3` and retained across restarts.
 
 The default compiler is Clang. To use GCC, pass `CXX=g++` to Make, for example `make CXX=g++ test`.
 
@@ -45,7 +48,7 @@ make build/stream_demo
 ./build/stream_demo --events build/stream-events.csv
 ```
 
-Choose a fresh filename for each run; existing paths are refused. The log includes startup silence, recovery, alert transitions, and final Missing events when emitted by the monitor. The dashboard displays completed replay sessions; it does not yet import streaming CSV files or display live streams.
+Choose a fresh filename for each run; existing paths are refused. The log includes startup silence, recovery, alert transitions, and final Missing events when emitted by the monitor. This command runs independently of the dashboard. To save a stream in session history, start it from the dashboard; importing standalone CSV files is not supported.
 
 ### Replay and export
 
@@ -60,13 +63,14 @@ Choose a new CSV path for each export; existing files are refused. See the [refe
 
 ## Architecture
 
-The C++ core owns measurement validation, sensor state, and event generation. The Python service runs the replay executable, stores its results and configuration metadata, and serves the browser API. The dashboard renders the recorded state without generating detections.
+The C++ core owns measurement validation, sensor state, and event generation. The Python service owns replay and streaming processes, stores their events and configuration metadata, and serves the browser API. The dashboard renders saved engine events without generating detections. While a stream runs, its display follows the latest persisted event timestamp.
 
 | Path | Responsibility |
 | --- | --- |
 | [`cpp/`](cpp/) | Monitoring engine, input adapters, replay parser, CLI, and C++ checks |
 | [`python/sentry_server.py`](python/sentry_server.py) | Loopback HTTP service, replay execution, and SQLite persistence |
-| [`web/`](web/) | Session playback, sensor cards, distance charts, and event filters |
+| [`python/sentry_stream.py`](python/sentry_stream.py) | Streaming process lifecycle, event ingestion, and shutdown |
+| [`web/`](web/) | Live simulation controls, session playback, sensor cards, distance charts, and event filters |
 | [`data/`](data/) | Simulation scenarios and configuration |
 | [`tests/`](tests/) | CLI and HTTP/service integration tests |
 | [`.github/workflows/ci.yml`](.github/workflows/ci.yml) | Make-based build and test workflow on Ubuntu |

@@ -15,6 +15,7 @@ test: build/sentry build/stream_demo
 	python3 tests/test_cli.py ./build/sentry
 	python3 tests/test_stream_cli.py ./build/stream_demo
 	python3 -m unittest discover -s tests -p test_server.py
+	python3 -m unittest discover -s tests -p test_stream_server.py
 
 replay: build/sentry
 	./build/sentry --replay data/timestamped_replay.txt
@@ -42,5 +43,5 @@ build/stream_demo: cpp/stream_demo.cpp cpp/simulated_sensor.cpp cpp/detector.cpp
 stream-demo: build/stream_demo
 	./build/stream_demo
 
-dashboard: build/sentry
+dashboard: build/sentry build/stream_demo
 	python3 python/sentry_server.py

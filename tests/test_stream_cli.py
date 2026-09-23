@@ -1,6 +1,7 @@
 """Streaming CLI and event-file checks using only the Python standard library."""
 import csv
 import io
+import json
 import os
 from pathlib import Path
 import re
@@ -8,6 +9,7 @@ import signal
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 
 try:
@@ -40,6 +42,49 @@ class StreamCommandLineTests(unittest.TestCase):
             self.assertNotIn("starting simulated streams", result.stdout)
             self.assertEqual(list(Path(directory).iterdir()), [])
 
+    def test_describe_reports_profile_without_starting_or_creating_history(self):
+        with tempfile.TemporaryDirectory() as directory:
+            result = self.run_cli("--describe", cwd=directory)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            profile = json.loads(result.stdout)
+            self.assertEqual(profile["profile"], "two-sensor")
+            self.assertEqual(profile["timestamp_unit"], "ms")
+            self.assertEqual([sensor["sensor_id"] for sensor in profile["sensors"]], ["north", "south"])
+            self.assertEqual([source["first_reading_ms"] for source in profile["sources"]], [1200, 0])
+            self.assertEqual([source["sample_interval_ms"] for source in profile["sources"]], [150, 250])
+            self.assertTrue(all(sensor["config"] == profile["config"] and sensor["registered_at_ms"] == 0
+                                for sensor in profile["sensors"]))
+            self.assertEqual(list(Path(directory).iterdir()), [])
+
+    def test_sigterm_closes_csv_and_reports_interruption(self):
+        with tempfile.TemporaryDirectory() as directory:
+            log = Path(directory) / "interrupted.csv"
+            process = subprocess.Popen([str(BINARY), "--events", str(log)],
+                                       text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+            try:
+                deadline = time.monotonic() + 5
+                while time.monotonic() < deadline:
+                    if log.exists() and log.read_text().count("\n") >= 2:
+                        break
+                    if process.poll() is not None:
+                        self.fail("Stream ended before its first measurement")
+                    time.sleep(0.01)
+                else:
+                    self.fail("Stream did not produce a first measurement")
+                if process.poll() is not None:
+                    self.skipTest("Simulation completed before the signal could be sent")
+                process.terminate()
+                stdout, stderr = process.communicate(timeout=5)
+                self.assertEqual(process.returncode, 128 + signal.SIGTERM, stderr)
+                self.assertIn("stopped by request", stdout)
+                self.assertNotIn("Observation complete", stdout)
+                self.assertTrue(log.read_text().endswith("\n"))
+                self.assertTrue(parse_events(log.read_text()))
+            finally:
+                if process.poll() is None:
+                    process.kill()
+                process.communicate()
+
     def test_invalid_arguments_fail_before_creating_history(self):
         with tempfile.TemporaryDirectory() as directory:
             log = Path(directory) / "events.csv"
@@ -54,6 +99,7 @@ class StreamCommandLineTests(unittest.TestCase):
                 ("--help", "--events", log),
                 ("--events", log, "--help"),
                 ("--help", "--help"), ("--help", "unexpected"),
+                ("--describe", "--events", log), ("--events", log, "--describe"),
             ]
             for args in cases:
                 with self.subTest(args=args):

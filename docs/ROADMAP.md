@@ -8,24 +8,25 @@ Sentry currently provides a local simulation platform for distance-based monitor
 - Explicit expected-sensor registration and timestamped replay, including clock ticks without measurements.
 - Two configurable simulated sources sharing a monotonic clock, with independent state and bounded observation after input ends.
 - Replay and streaming CSV event export, including refusal to overwrite existing logs and failure reporting for streaming log creation and output.
-- A local Python API, SQLite replay-session history, and browser playback with distance charts and event filters.
+- Service-owned streaming sessions with start/stop controls, ordered incremental persistence, completion/failure states, and interrupted-session recovery.
+- A local Python API, SQLite session history, live simulated events, and browser playback with distance charts and event filters.
 - Automated engine, CLI, and service checks, plus a repository CI workflow.
 
-The streaming executable reports to the terminal and can save events to a new CSV. The browser shows completed replay sessions; it does not import streaming logs or display a running stream. Physical sensors, object recognition, tracking, fusion, and connected stations are not yet implemented.
+The browser can start a finite two-sensor simulation, follow its persisted events, stop it early, and reopen the saved result. Recorded replay sessions remain available. Standalone streaming CSV import, physical sensors, object recognition, tracking, fusion, and connected stations are not yet implemented.
 
 ## Planned milestones
 
-### 1. Integrate local streaming sessions
+### 1. Configure streaming scenarios
 
-Connect a running simulation to the service, persistent history, and browser. Define the session lifecycle before adding a live display.
+Move the current fixed streaming profile into validated scenario definitions so different input schedules and sensor faults can exercise the same lifecycle without changing application code.
 
 Completion criteria:
 
-- Support explicit start and stop operations and distinguish running, completed, and failed sessions.
-- Retain ordered events and effective configuration as a session progresses, with a documented recovery policy for interrupted writes or processes.
-- Display engine events as they arrive without recreating monitoring decisions in the browser.
-- Handle browser disconnection and reconnection, process termination, and concurrent-start requests predictably.
-- Reopen the recorded session after execution ends and after the service restarts.
+- Define a profile format for sensor IDs, source sequences, timing, and monitor settings, with explicit units and finite execution bounds.
+- Validate the whole profile before creating a run or event log, and use the same effective definition for execution and saved metadata.
+- Provide selectable examples covering startup silence, invalid measurements, recovery, and sustained proximity; retain the current two-sensor example.
+- Keep stop, failure, concurrency, restart recovery, and ordered persistence behavior under automated checks.
+- Display saved profile settings and preserve compatibility with existing replay and streaming sessions.
 
 ### 2. Integrate one physical sensor
 
