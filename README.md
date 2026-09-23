@@ -1,4 +1,4 @@
-Sentry System
+#Sentry System
 
 A C++17 monitoring engine with timestamped simulation, sensor health tracking, and a Python-backed session dashboard.
 
