@@ -1,8 +1,10 @@
 # macOS files
 .DS_Store
 
-# Local assistant instructions
+# Local working notes
 /AGENTS.md
+/docs/PROGRESS.md
+/docs/INVESTOR_STATUS.md
 
 # Compiled output
 build/
