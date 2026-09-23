@@ -10,9 +10,10 @@ build/sentry: $(SOURCES) $(HEADERS) Makefile
 	mkdir -p build
 	$(CXX) $(CXXFLAGS) $(SOURCES) -o $@
 
-test: build/sentry
+test: build/sentry build/stream_demo
 	./build/sentry --test
 	python3 tests/test_cli.py ./build/sentry
+	python3 tests/test_stream_cli.py ./build/stream_demo
 	python3 -m unittest discover -s tests -p test_server.py
 
 replay: build/sentry

@@ -10,12 +10,13 @@ Sentry maintains independent state for each sensor, detects sustained proximity,
 - **Sensor health:** invalid measurements, startup silence, missing inputs, and recovery, with explicit unknown zone state when observations become stale.
 - **Independent sensor settings:** expected-sensor registration and per-sensor configuration, with automatic discovery of additional IDs.
 - **Repeatable simulation:** timestamped replay files and two configurable simulated sources running on a shared monotonic clock.
+- **Streaming event logs:** optional CSV output with actual event timestamps and protection against overwriting existing files.
 - **Session review:** persistent history, event filters, playback controls, distance charts, and complete-session CSV export.
 - **Automated checks:** C++ state-transition and adapter checks, CLI tests, and HTTP/service integration tests.
 
 ## Quick start
 
-Requires a C++17 compiler, Make, and Python 3 with SQLite support. The service uses the Python standard library; the dashboard uses HTML, CSS, and JavaScript without a package installation step.
+Requires macOS or Linux, a C++17 compiler, Make, and Python 3 with SQLite support. The streaming executable uses POSIX file APIs for exclusive log creation. The service uses the Python standard library; the dashboard uses HTML, CSS, and JavaScript without a package installation step.
 
 Run from the repository root:
 
@@ -37,7 +38,14 @@ make stream-demo
 
 Two simulated sensors report independently. North demonstrates startup silence, recovery, a sustained proximity alert, and clearance; south reports outside readings. After both sequences finish, the monitor continues checking silence until each sensor becomes Missing. Output timestamps depend on operating-system scheduling.
 
-The streaming demo currently writes to the terminal. The dashboard displays completed replay sessions; a live streaming connection is planned.
+To save the same events to a new CSV while retaining terminal output:
+
+```bash
+make build/stream_demo
+./build/stream_demo --events build/stream-events.csv
+```
+
+Choose a fresh filename for each run; existing paths are refused. The log includes startup silence, recovery, alert transitions, and final Missing events when emitted by the monitor. The dashboard displays completed replay sessions; it does not yet import streaming CSV files or display live streams.
 
 ### Replay and export
 

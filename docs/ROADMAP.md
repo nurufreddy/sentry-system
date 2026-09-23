@@ -7,25 +7,15 @@ Sentry currently provides a local simulation platform for distance-based monitor
 - A C++ monitoring engine with per-sensor settings, sustained-proximity alerts, measurement validation, missing-input detection, and recovery.
 - Explicit expected-sensor registration and timestamped replay, including clock ticks without measurements.
 - Two configurable simulated sources sharing a monotonic clock, with independent state and bounded observation after input ends.
-- Structured replay event export, a local Python API, SQLite session history, and browser playback with distance charts and event filters.
+- Replay and streaming CSV event export, including refusal to overwrite existing logs and failure reporting for streaming log creation and output.
+- A local Python API, SQLite replay-session history, and browser playback with distance charts and event filters.
 - Automated engine, CLI, and service checks, plus a repository CI workflow.
 
-The streaming executable currently reports to the terminal. The browser shows completed replay sessions. Physical sensors, object recognition, tracking, fusion, and connected stations are not yet implemented.
+The streaming executable reports to the terminal and can save events to a new CSV. The browser shows completed replay sessions; it does not import streaming logs or display a running stream. Physical sensors, object recognition, tracking, fusion, and connected stations are not yet implemented.
 
 ## Planned milestones
 
-### 1. Persist streaming events
-
-Add command-line CSV output to the streaming executable using the existing event schema.
-
-Completion criteria:
-
-- Preserve event ordering and actual session timestamps, including startup silence, recovery, alert transitions, and final Missing events.
-- Refuse to overwrite an existing output file.
-- Report output failures clearly and return a failure exit status.
-- Verify that saved events match emitted monitor events and remain readable by the existing event parser.
-
-### 2. Integrate local streaming sessions
+### 1. Integrate local streaming sessions
 
 Connect a running simulation to the service, persistent history, and browser. Define the session lifecycle before adding a live display.
 
@@ -37,7 +27,7 @@ Completion criteria:
 - Handle browser disconnection and reconnection, process termination, and concurrent-start requests predictably.
 - Reopen the recorded session after execution ends and after the service restarts.
 
-### 3. Integrate one physical sensor
+### 2. Integrate one physical sensor
 
 Define the first measurement use case and select a device against it. Required inputs include the observed target or phenomenon, operating environment, useful distance range, sampling rate, acceptable delay, and expected errors.
 
@@ -50,7 +40,7 @@ Completion criteria:
 
 Device selection and integration effort depend on the agreed requirements. Synthetic configuration values are not hardware acceptance criteria.
 
-### 4. Validate the integrated prototype
+### 3. Validate the integrated prototype
 
 Establish measured operating limits before expanding the system.
 

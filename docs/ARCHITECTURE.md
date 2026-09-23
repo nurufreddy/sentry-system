@@ -19,12 +19,13 @@ flowchart LR
         Sources[SimulatedSensor sources] --> Loop[Shared-clock polling loop]
         Loop --> Core[C++ Monitor]
         Core --> Terminal[Terminal events]
+        Core --> StreamCSV[Optional event CSV]
     end
 ```
 
 The Python service starts the replay executable when a browser requests a scenario. The replay completes before the service saves and returns its events. Browser playback then advances through the recorded session; its playback clock does not control the engine.
 
-The streaming executable polls two simulated sources using elapsed time from `std::chrono::steady_clock`. It calls the same `Monitor` implementation directly. It currently writes events to the terminal and has no connection to the service, database, or browser.
+The streaming executable polls two simulated sources using elapsed time from `std::chrono::steady_clock`. It calls the same `Monitor` implementation directly and writes events to the terminal. Optional CSV logging records those events through the same serializers used by replay. The streaming executable has no connection to the service, database, or browser, and the dashboard does not yet import its CSV logs.
 
 ## Components
 
@@ -35,7 +36,7 @@ The streaming executable polls two simulated sources using elapsed time from `st
 | [`cpp/replay.cpp`](../cpp/replay.cpp) | Replay/configuration parsing and event serialization |
 | [`cpp/main.cpp`](../cpp/main.cpp) | CLI argument handling, replay execution, and compatibility input mode |
 | [`cpp/simulated_sensor.cpp`](../cpp/simulated_sensor.cpp) | Configurable, nonblocking simulated measurement source |
-| [`cpp/stream_demo.cpp`](../cpp/stream_demo.cpp) | Shared monotonic clock, serialized polling, and observation after sources finish |
+| [`cpp/stream_demo.cpp`](../cpp/stream_demo.cpp) | Shared monotonic clock, serialized polling, observation after sources finish, and optional event logging |
 | [`python/sentry_server.py`](../python/sentry_server.py) | Scenario execution, snapshots, SQLite persistence, and local HTTP API |
 | [`web/`](../web/) | Recorded-session playback, sensor state display, distance charts, and event filtering |
 
@@ -74,6 +75,8 @@ An empty poll result means no measurement is available. `finished()` reports seq
 Future device adapters can supply `SensorReading` values at this boundary. There is currently no hardware driver or shared abstract adapter interface. Transport handling, clock conversion, and device-specific calibration must be defined for each integration; measurement validation and alert decisions remain in the monitor.
 
 ## Persistence and provenance
+
+Standalone streaming logs are created exclusively at a new path before monitoring begins. The CSV records engine events from both reading processing and clock checks in their emitted order; terminal progress messages are excluded. Creation, write, and close failures stop the run with a failure status. A partial file may remain after an I/O failure, and power-loss durability is not guaranteed. These files contain event history only, without the configuration and provenance metadata of a service-managed session.
 
 For each requested scenario, the service copies the replay input, optional configuration and sensor registry, and executable into a temporary directory. It runs that executable against those inputs and accepts only successful replays with the expected event schema.
 

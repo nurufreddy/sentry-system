@@ -1,6 +1,6 @@
 # Reference
 
-Commands run from the repository root. Generated binaries, logs, and the default session database belong in `build/`.
+Commands run from the repository root on macOS or Linux. Build requirements are a C++17 compiler, Make, and Python 3 with SQLite support. The streaming executable uses POSIX file APIs for exclusive log creation. Generated binaries, logs, and the default session database belong in `build/`.
 
 ## Build and verification
 
@@ -9,7 +9,7 @@ make
 make test
 ```
 
-`make test` runs C++ validation, state-transition, and deterministic adapter checks, followed by Python CLI and HTTP/service integration tests. Assertions must remain enabled; the C++ test build rejects `-DNDEBUG`. The default compiler is Clang; use `make CXX=g++ test` for GCC.
+`make test` runs C++ validation, state-transition, and deterministic adapter checks, followed by Python CLI tests for replay and streaming (`tests/test_cli.py` and `tests/test_stream_cli.py`) and HTTP/service integration tests. Assertions must remain enabled; the C++ test build rejects `-DNDEBUG`. The default compiler is Clang; use `make CXX=g++ test` for GCC.
 
 The [Sentry build and tests workflow](../.github/workflows/ci.yml) runs `make test` on Ubuntu 24.04 for pushes to `main` and pull requests targeting `main`. Hosted results are available in the repository's Actions tab.
 
@@ -45,6 +45,27 @@ The executable is `./build/sentry`. `--config`, `--sensors`, and `--events` requ
 | `make dashboard` | Build the engine and start the local HTTP service |
 
 With no arguments, the CLI accepts distance values from standard input. This count-based mode accepts 0.02–4.0 m, treats values below 1.0 m as nearby, and starts an alert after three consecutive valid nearby readings. Displayed timestamps advance by synthetic 100 ms steps. Nonnumeric input, including `q`, ends the loop.
+
+### Streaming executable
+
+```text
+stream_demo
+stream_demo --help
+stream_demo --events NEW_CSV
+```
+
+Build it with `make build/stream_demo`, then run `./build/stream_demo`. `make stream-demo` builds and runs the same simulation without a file output option.
+
+```bash
+make build/stream_demo
+./build/stream_demo --events build/stream-events.csv
+```
+
+`--events` requires a new output path whose parent directory already exists. The file is created exclusively before the simulation starts; an existing path, including a symbolic link, is refused without changing its contents. Choose a new filename for another run. The executable supports no other options; `--help` must appear alone.
+
+With logging enabled, the terminal still receives its normal output. The CSV contains the header and monitor events in emission order, using the shared [event schema](#event-csv). Events from both clock checks and readings are included with their actual session timestamps. Startup, completion, and observation-progress messages are terminal output only.
+
+Exit status is `0` after a successful run or `--help`, and `1` for invalid arguments or file creation, write, or close failures. A failure after creation may leave a partial CSV; preserve it for diagnosis and select a new path for a retry. A successful close does not guarantee durability across power loss.
 
 ## Timestamped replay format
 
@@ -192,11 +213,13 @@ Unregistered IDs remain automatically discoverable using the `Monitor` construct
 
 ## Event CSV
 
-`--events NEW_CSV` writes one row per event, including routine observations. Existing files are refused to avoid overwriting an earlier run. Store generated logs under `build/`.
+Both `sentry --replay FILE --events NEW_CSV` and `stream_demo --events NEW_CSV` write a header and one row per event, including routine observations. They share the C++ `writeEventHeader()` and `writeEventCsv()` serializers. Existing files are refused to avoid overwriting an earlier run. Store generated logs under `build/`.
 
 Columns: `timestamp_ms`, `sensor_id`, `event`, `distance_m`, `validity`, `health`, `zone`, `alert_active`, `near_duration_ms`, `message`.
 
 Events include `CHECKING`, `ALERT_STARTED`, `INSIDE`, `OUTSIDE`, `ALERT_CLEARED`, `SENSOR_ERROR`, `SENSOR_MISSING`, `SENSOR_RECOVERED`, and `INPUT_REJECTED`. Timeout rows have no distance; rejected readings retain their supplied timestamps for diagnosis. Non-finite distances are written as textual `nan`/`inf` values with `NON_FINITE` validity. Recovery and its resulting zone/alert transition may appear as two events at the same time.
+
+Streaming logs use this same parser-compatible schema, but the service and dashboard do not yet offer CSV import or live streaming sessions. A standalone CSV contains events, not the full session configuration and provenance metadata stored for service-managed replays.
 
 ## Dashboard and local history
 
