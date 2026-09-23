@@ -1,6 +1,9 @@
 # macOS files
 .DS_Store
 
+# Local assistant instructions
+/AGENTS.md
+
 # Compiled output
 build/
 /cpp/main
