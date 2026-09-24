@@ -1,6 +1,6 @@
-# Sentry System
+# Sentry Project
 
-A C++17 monitoring engine with timestamped simulation, sensor health tracking, and a Python-backed session dashboard.
+C++17 monitoring engine with timestamped simulation, sensor health tracking, and a Python-backed session dashboard.
 
 Sentry maintains independent state for each sensor, detects sustained proximity, and records alert and health transitions. Replay scenarios and streaming simulations use the same monitoring engine. The local service stores sessions in SQLite, displays streaming events as they arrive, and retains them for playback and CSV export.
 
