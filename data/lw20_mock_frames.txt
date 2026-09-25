@@ -1,0 +1,16 @@
+# LW20/C ?LDF ASCII replies as hex bytes; times are simulated session ms.
+# First valid reply is 2.00 m. Corrupt text and a disconnected partial frame
+# do not create a measurement. 230 m models the device's lost-signal value.
+0 6c64662c303a322e30300d0a
+300 6c64662c303a6f6f70730d0a
+800 6c64662c303a302e
+DISCONNECT 900
+TICK 1000
+1200 6c64662c303a302e38300d0a
+1350 6c64662c303a
+1400 302e37300d0a
+1550 6c64662c303a302e36300d0a
+1700 6c64662c303a322e30300d0a
+1900 6c64662c303a3233300d0a
+2000 6c64662c303a322e30300d0a
+TICK 3000

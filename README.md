@@ -10,6 +10,7 @@ Sentry maintains independent state for each sensor, detects sustained proximity,
 - **Sensor health:** invalid measurements, startup silence, missing inputs, and recovery, with explicit unknown zone state when observations become stale.
 - **Independent sensor settings:** expected-sensor registration and per-sensor configuration, with automatic discovery of additional IDs.
 - **Repeatable simulation:** timestamped replay files and selectable, validated streaming profiles running on a shared monotonic clock.
+- **Protocol mock:** replay byte fragments shaped like LW20/C ASCII distance replies, including corrupt input and a disconnect, through the same C++ monitor.
 - **Streaming event logs:** optional CSV output with actual event timestamps and protection against overwriting existing files.
 - **Live simulated sessions:** select, start, and stop finite stream profiles from the dashboard, with ordered persistence, explicit completion/failure states, and recovery of interrupted session history.
 - **Session review:** persistent history, event filters, playback controls, distance charts, and complete-session CSV export.
@@ -32,6 +33,15 @@ Open [http://127.0.0.1:8765](http://127.0.0.1:8765), choose **Two-sensor stream*
 For a recorded scenario, select an example and choose **Run scenario**. The service executes the C++ replay and opens its saved playback. Stop the service with **Ctrl+C**. Local history is stored in `build/sentry.sqlite3` and retained across restarts.
 
 The default compiler is Clang. To use GCC, pass `CXX=g++` to Make, for example `make CXX=g++ test`.
+
+### LW20/C input mock and trial report
+
+```bash
+make lw20-mock
+make lw20-report
+```
+
+The mock decodes recorded hexadecimal byte chunks that model LightWare's `?LDF` ASCII replies. It shows missing input, recovery, an alert, clearance, and an invalid lost-signal value without a serial device. The dashboard also offers **LW20/C protocol mock** as a saved recorded scenario. The report compares the resulting C++ alert with an independently labeled target interval and should show one matched interval with a 200 ms delay. These commands use a simulated session clock; they do not measure sensor accuracy or runtime latency. The decoder follows the [LW20/C product guide](https://lightwarelidar.com/wp-content/uploads/2025/12/LW20-Product-Guide-V13.4_Corrected.pdf). A serial-port driver and physical validation remain future work.
 
 ### Streaming simulation
 
@@ -78,7 +88,7 @@ The C++ core owns measurement validation, sensor state, and event generation. Th
 
 ## Scope
 
-This is a local simulation prototype. Physical sensors, object classification, position tracking, sensor fusion, and connected stations are not implemented. Kilometer-scale scenario values are synthetic inputs and do not establish hardware detection range.
+This is a local simulation prototype. Physical sensor transport, object classification, position tracking, sensor fusion, and connected stations are not implemented. The LW20/C protocol mock has not been verified with a device. Kilometer-scale scenario values are synthetic inputs and do not establish hardware detection range.
 
 The HTTP service binds to loopback and has no user authentication or production deployment support. The monitor is single-threaded; callers serialize sensor updates and clock checks. Distance plots represent measurements, not object positions.
 

@@ -91,6 +91,25 @@ class ServerTests(unittest.TestCase):
         self.assertEqual({e["sensor_id"] for e in second["events"]}, {"north", "south"})
         self.assertEqual(len(self.request("GET", "/api/runs")[1]["runs"]), 2)
 
+    def test_lw20_protocol_mock_is_engine_owned_and_reopens_with_source(self):
+        scenarios = {item["id"]: item for item in self.request("GET", "/api/scenarios")[1]["scenarios"]}
+        self.assertEqual(scenarios["lw20-mock"]["sensors"], [
+            {"sensor_id": "lw20", "registered_at_ms": 0, "config": DEFAULT_CONFIG}])
+        run = self.run_scenario("lw20-mock")
+        self.assertEqual(run["title"], "LW20/C protocol mock")
+        self.assertEqual(run["duration_ms"], 3000)
+        self.assertEqual(run["alert_count"], 1)
+        self.assertEqual(run["sensors"], scenarios["lw20-mock"]["sensors"])
+        self.assertEqual([event["event"] for event in run["events"]], [
+            "OUTSIDE", "SENSOR_MISSING", "SENSOR_RECOVERED", "CHECKING",
+            "ALERT_STARTED", "INSIDE", "ALERT_CLEARED", "SENSOR_ERROR",
+            "SENSOR_RECOVERED", "OUTSIDE", "SENSOR_MISSING"])
+        fixture = Path(__file__).resolve().parents[1] / "data/lw20_mock_frames.txt"
+        self.assertEqual(run["source_hash"], hashlib.sha256(fixture.read_bytes()).hexdigest())
+        self.assertEqual(self.request("GET", "/api/runs/" + run["id"])[1], run)
+        csv_body = self.request("GET", "/api/runs/" + run["id"] + "/events.csv")[1]
+        self.assertEqual(parse_events(csv_body.decode()), run["events"])
+
     def test_csv_export_matches_engine_values(self):
         run = self.run_scenario()
         status, data, headers = self.request("GET", "/api/runs/" + run["id"] + "/events.csv")

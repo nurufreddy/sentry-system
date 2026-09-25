@@ -1,9 +1,9 @@
 CXX = clang++
 CXXFLAGS = -std=c++17 -Wall -Wextra -Wpedantic
-SOURCES = cpp/main.cpp cpp/detector.cpp cpp/monitor.cpp cpp/replay.cpp cpp/simulated_sensor.cpp cpp/tests.cpp
+SOURCES = cpp/main.cpp cpp/detector.cpp cpp/monitor.cpp cpp/replay.cpp cpp/simulated_sensor.cpp cpp/lw20_ascii.cpp cpp/lw20_mock.cpp cpp/tests.cpp
 HEADERS = $(wildcard cpp/*.h)
 
-.PHONY: all test replay long-range registration-demo registered-replay recovery-replay stream-demo dashboard
+.PHONY: all test replay long-range registration-demo registered-replay recovery-replay stream-demo lw20-mock lw20-report dashboard
 all: build/sentry
 
 build/sentry: $(SOURCES) $(HEADERS) Makefile
@@ -16,6 +16,7 @@ test: build/sentry build/stream_demo
 	python3 tests/test_stream_cli.py ./build/stream_demo
 	python3 -m unittest discover -s tests -p test_server.py
 	python3 -m unittest discover -s tests -p test_stream_server.py
+	python3 -m unittest discover -s tests -p test_trial_report.py
 
 replay: build/sentry
 	./build/sentry --replay data/timestamped_replay.txt
@@ -42,6 +43,12 @@ build/stream_demo: cpp/stream_demo.cpp cpp/stream_profile.cpp cpp/simulated_sens
 
 stream-demo: build/stream_demo
 	./build/stream_demo
+
+lw20-mock: build/sentry
+	./build/sentry --lw20-frames data/lw20_mock_frames.txt
+
+lw20-report: build/sentry
+	python3 python/trial_report.py --mock-lw20 --truth data/lw20_mock_truth.csv --sensor lw20
 
 dashboard: build/sentry build/stream_demo
 	python3 python/sentry_server.py

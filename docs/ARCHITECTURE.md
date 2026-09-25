@@ -20,6 +20,9 @@ flowchart LR
         Core --> StreamCSV[Optional event CSV]
         StreamCSV --> Manager[Python stream manager]
     end
+    MockBytes[LW20/C ASCII reply fixture] --> Decoder[LW20/C decoder]
+    Decoder --> MockMonitor[C++ Monitor]
+    MockMonitor --> MockCSV[Standalone event CSV]
     Manager --> History[(SQLite history)]
     Service <--> History
     Browser[Browser live view and playback] <--> Service
@@ -41,7 +44,9 @@ For a service-owned stream, the manager reads complete CSV records as they arriv
 | [`cpp/replay.cpp`](../cpp/replay.cpp) | Replay/configuration parsing and event serialization |
 | [`cpp/main.cpp`](../cpp/main.cpp) | CLI argument handling, replay execution, and compatibility input mode |
 | [`cpp/simulated_sensor.cpp`](../cpp/simulated_sensor.cpp) | Configurable, nonblocking simulated measurement source |
+| [`cpp/lw20_ascii.cpp`](../cpp/lw20_ascii.cpp), [`cpp/lw20_mock.cpp`](../cpp/lw20_mock.cpp) | Incremental LW20/C ASCII reply decoding and bounded virtual byte-fragment replay |
 | [`cpp/stream_demo.cpp`](../cpp/stream_demo.cpp) | Shared monotonic clock, simulation descriptor, serialized polling, event logging, and signal-driven shutdown |
+| [`python/trial_report.py`](../python/trial_report.py) | Compare saved engine alert starts with independently labeled target intervals |
 | [`python/sentry_server.py`](../python/sentry_server.py) | Scenario execution, snapshots, SQLite persistence, and local HTTP API |
 | [`python/sentry_stream.py`](../python/sentry_stream.py) | Stream ownership, executable snapshots, incremental ingestion, stop requests, and process cleanup |
 | [`web/`](../web/) | Streaming controls, saved-session playback, sensor state display, distance charts, and event filtering |
@@ -78,7 +83,9 @@ The simulated adapter owns a copy of its sequence and timing configuration. `pol
 
 An empty poll result means no measurement is available. `finished()` reports sequence exhaustion; neither result assigns sensor health. The caller continues advancing the monitor during silence. The streaming demo observes one additional missing timeout after both sources finish, allowing each sensor's final silence transition to be reported.
 
-Future device adapters can supply `SensorReading` values at this boundary. There is currently no hardware driver or shared abstract adapter interface. Transport handling, clock conversion, and device-specific calibration must be defined for each integration; measurement validation and alert decisions remain in the monitor.
+The LW20/C decoder accepts fragments of the documented `?LDF` ASCII reply and produces a `SensorReading` only for a complete, well-formed line. It retains no incomplete reply across a simulated disconnect. The virtual fixture drives its clock in integer milliseconds and exercises the real monitor without waiting for wall time. A coalesced byte chunk supplies its latest complete measurement at the chunk's receipt timestamp. LightWare's `-1` and `230` lost-signal values are normalized to `-1` so a wide monitor configuration cannot mistake `230` for a valid target distance. The monitor still owns validity and alert decisions.
+
+There is no serial-port driver or hardware validation yet. A physical integration must send the correct query, read the selected device's transport, timestamp replies from one monotonic origin, and test actual firmware behavior and calibration. The dashboard's **LW20/C protocol mock** recorded scenario runs the byte fixture through the snapshotted C++ engine and saves its event history. It does not ingest a live hardware session. The ground-truth report remains a separate CLI tool.
 
 ## Persistence and provenance
 

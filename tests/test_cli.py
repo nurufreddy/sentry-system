@@ -72,6 +72,44 @@ class CommandLineTests(unittest.TestCase):
         self.assertIn("[2700 ms] north ALERT_CLEARED", result.stdout)
         self.assertIn("Simulation settings do not establish hardware range", result.stdout)
 
+    def test_lw20_ascii_mock_exercises_raw_input_faults_and_monitor_events(self):
+        with tempfile.TemporaryDirectory() as directory:
+            log = Path(directory) / "lw20-events.csv"
+            result = self.run_cli("--lw20-frames", "data/lw20_mock_frames.txt", "--events", log)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn("rejected or incomplete replies: 2", result.stdout)
+            rows = list(csv.DictReader(io.StringIO(log.read_text())))
+            self.assertEqual([(int(row["timestamp_ms"]), row["event"]) for row in rows], [
+                (0, "OUTSIDE"), (1000, "SENSOR_MISSING"),
+                (1200, "SENSOR_RECOVERED"), (1200, "CHECKING"),
+                (1400, "ALERT_STARTED"), (1550, "INSIDE"),
+                (1700, "ALERT_CLEARED"), (1900, "SENSOR_ERROR"),
+                (2000, "SENSOR_RECOVERED"), (2000, "OUTSIDE"),
+                (3000, "SENSOR_MISSING"),
+            ])
+            self.assertEqual(rows[7]["distance_m"], "-1")
+            self.assertEqual(rows[7]["validity"], "OUT_OF_RANGE")
+            self.assertEqual(rows[-1]["health"], "MISSING")
+            self.assertEqual(sum(row["event"] == "ALERT_STARTED" for row in rows), 1)
+            again = self.run_cli("--lw20-frames", "data/lw20_mock_frames.txt", "--events", log)
+            self.assertEqual(again.returncode, 1)
+            self.assertEqual(list(csv.DictReader(io.StringIO(log.read_text()))), rows)
+
+    def test_lw20_mock_rejects_bad_schedule_before_log_creation(self):
+        with tempfile.TemporaryDirectory() as directory:
+            fixture = Path(directory) / "bad-frames.txt"
+            log = Path(directory) / "never-created.csv"
+            for contents in ("0 6c\n-1 00\n", "0 0\n", "TICK 1 extra\n",
+                             "10 00\n9 00\n", "DISCONNECT -1\n"):
+                with self.subTest(contents=contents):
+                    fixture.write_text(contents)
+                    result = self.run_cli("--lw20-frames", fixture, "--events", log)
+                    self.assertEqual(result.returncode, 1)
+                    self.assertIn("LW20 mock line", result.stderr)
+                    self.assertFalse(log.exists())
+            self.assertEqual(self.run_cli("--lw20-frames", fixture,
+                                          "--sensors", "data/registered_sensors.conf").returncode, 1)
+
     def test_bad_cli_and_config(self):
         for args in [("--unknown",), ("--replay",), ("--replay", "missing.file"),
                      ("--config", "data/long_range_sim.conf"),

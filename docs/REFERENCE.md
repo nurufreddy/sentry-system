@@ -9,7 +9,7 @@ make
 make test
 ```
 
-`make test` runs C++ validation, state-transition, and deterministic adapter checks, followed by Python CLI tests for replay and streaming (`tests/test_cli.py` and `tests/test_stream_cli.py`) and HTTP/service integration tests (`tests/test_server.py` and `tests/test_stream_server.py`). Service checks cover incremental persistence, early stop, failure retention, concurrency, database ownership, restart recovery, and replay compatibility. Assertions must remain enabled; the C++ test build rejects `-DNDEBUG`. The default compiler is Clang; use `make CXX=g++ test` for GCC.
+`make test` runs C++ validation, state-transition, and deterministic adapter checks, followed by Python CLI tests for replay and streaming (`tests/test_cli.py` and `tests/test_stream_cli.py`), HTTP/service integration tests (`tests/test_server.py` and `tests/test_stream_server.py`), and trial-report checks (`tests/test_trial_report.py`). Service checks cover incremental persistence, early stop, failure retention, concurrency, database ownership, restart recovery, and replay compatibility. Assertions must remain enabled; the C++ test build rejects `-DNDEBUG`. The default compiler is Clang; use `make CXX=g++ test` for GCC.
 
 The [Sentry build and tests workflow](../.github/workflows/ci.yml) runs `make test` on Ubuntu 24.04 for pushes to `main` and pull requests targeting `main`. Hosted results are available in the repository's Actions tab.
 
@@ -19,7 +19,8 @@ Equivalent direct build:
 mkdir -p build
 clang++ -std=c++17 -Wall -Wextra -Wpedantic \
   cpp/main.cpp cpp/detector.cpp cpp/monitor.cpp cpp/replay.cpp \
-  cpp/simulated_sensor.cpp cpp/tests.cpp -o build/sentry
+  cpp/simulated_sensor.cpp cpp/lw20_ascii.cpp cpp/lw20_mock.cpp \
+  cpp/tests.cpp -o build/sentry
 ```
 
 ## Command line
@@ -29,9 +30,10 @@ sentry
 sentry --help
 sentry --test
 sentry --replay FILE [--config FILE] [--sensors FILE] [--events NEW_CSV]
+sentry --lw20-frames FILE [--config FILE] [--events NEW_CSV]
 ```
 
-The executable is `./build/sentry`. `--config`, `--sensors`, and `--events` require `--replay`. `--test` runs the C++ checks; `make test` additionally runs the Python integration tests.
+The executable is `./build/sentry`. `--config` and `--events` work with either `--replay` or `--lw20-frames`; `--sensors` is replay-only. `--test` runs the C++ checks; `make test` additionally runs the Python integration tests.
 
 | Command | Behavior |
 | --- | --- |
@@ -42,6 +44,8 @@ The executable is `./build/sentry`. `--config`, `--sensors`, and `--events` requ
 | `make registered-replay` | Registered sensors with ticks and no measurements |
 | `make recovery-replay` | Registered sensors recovering and resuming detection |
 | `make stream-demo` | Two simulated sources on a shared elapsed clock, followed by silence observation |
+| `make lw20-mock` | Virtual LW20/C ASCII reply fragments, parser faults, and monitor transitions |
+| `make lw20-report` | Ground-truth comparison for the bundled virtual LW20/C run |
 | `make dashboard` | Build both executables and start the local HTTP service |
 
 With no arguments, the CLI accepts distance values from standard input. This count-based mode accepts 0.02–4.0 m, treats values below 1.0 m as nearby, and starts an alert after three consecutive valid nearby readings. Displayed timestamps advance by synthetic 100 ms steps. Nonnumeric input, including `q`, ends the loop.
@@ -91,6 +95,24 @@ The loader rejects duplicate sections/keys, unknown settings, malformed values, 
 With logging enabled, the terminal still receives its normal output. The CSV contains the header and monitor events in emission order, using the shared [event schema](#event-csv). Events from both clock checks and readings are included with their actual session timestamps. Startup, completion, and observation-progress messages are terminal output only.
 
 Exit status is `0` after a successful run, `--help`, or `--describe`, and `1` for invalid arguments or runtime/output failures. `SIGTERM` and `SIGINT` request a graceful stop: the loop stops, the log closes, and the executable returns `143` or `130`, respectively. Stopping does not invent measurements or health/alert transitions. A failure after creation may leave a partial CSV; preserve it for diagnosis and select a new path for a retry. A successful close does not guarantee durability across power loss.
+
+### LW20/C ASCII reply mock
+
+`make lw20-mock` executes `./build/sentry --lw20-frames data/lw20_mock_frames.txt`. The fixture is a virtual byte transport based on LightWare's documented `?LDF` reply `ldf,0:<meters>\r\n`; it is **not** a serial-device recording. See the [manufacturer's LW20/C product guide, revision 13.4](https://lightwarelidar.com/wp-content/uploads/2025/12/LW20-Product-Guide-V13.4_Corrected.pdf), ASCII command list and troubleshooting sections. This mode does not open a serial port or send a query.
+
+Each noncomment row is `timestamp_ms HEX_BYTES`, `TICK timestamp_ms`, or `DISCONNECT timestamp_ms`. Hex bytes can split a reply across rows; a disconnect discards an unfinished reply. All timestamps are nonnegative, nondecreasing integer milliseconds from the same **virtual** session origin. `TICK` advances silence without bytes. A complete, well-formed reply supplies one distance at its receipt timestamp. A chunk containing multiple complete replies supplies only its latest value. Broken, oversized, unrelated, or unfinished replies supply no measurement; they do not refresh health. The decoder maps the guide's `230` and `-1` lost-signal markers to an invalid `-1` meter reading before the monitor validates it. The mock registers `lw20` at time 0 and emits normal monitor events to the terminal and, optionally, to `--events NEW_CSV`. Input schedule syntax, time order, and bounds are validated before event-log creation; the fixture is limited to 64 KiB, 4096 rows, 256 bytes per row, and one virtual hour. The default monitor settings apply unless `--config FILE` is supplied. EOF does not advance the clock beyond the last row.
+
+The bundled fixture exercises missing input at 1000 ms, recovery at 1200 ms, alert start at 1400 ms, alert clearance at 1700 ms, a lost-signal error at 1900 ms, and another missing transition at 3000 ms. Two broken/incomplete replies are reported separately from engine events. A virtual one-minute 20 Hz continuity check with a dropout is part of the C++ test runner; it executes immediately and does not measure wall-clock latency.
+
+The dashboard's **LW20/C protocol mock** recorded scenario snapshots the same fixture and C++ executable, stores the fixture hash, registers `lw20` from session time 0, and saves the resulting events for playback/export. It executes virtual time immediately; it is not a live sensor session.
+
+`make lw20-report` runs this fixture in a temporary directory and compares its event CSV with `data/lw20_mock_truth.csv`, which labels one target interval `[1200,1700)` ms. It reports one matched interval and a 200 ms alert delay. For another saved event CSV and an independently labeled truth file, use:
+
+```bash
+python3 python/trial_report.py --events build/NEW.csv --truth data/lw20_mock_truth.csv --sensor lw20
+```
+
+The truth file has `start_ms,end_ms` columns with positive, ordered, nonoverlapping intervals. Both files must use the same session origin. The report matches at most one `ALERT_STARTED` per interval, counts missed intervals and unmatched starts, and counts sensor health transitions. It does not infer target identity or prove physical detection; a real trial requires independently measured and timed truth data.
 
 ## Timestamped replay format
 

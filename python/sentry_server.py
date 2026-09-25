@@ -53,6 +53,12 @@ SCENARIOS = {
         "replay": "data/registered_recovery_replay.txt", "config": None,
         "sensors": "data/registered_sensors.conf",
     },
+    "lw20-mock": {
+        "id": "lw20-mock", "title": "LW20/C protocol mock",
+        "description": "Virtual LW20/C reply bytes: corrupt input, disconnect, missing state, recovery, and alert.",
+        "replay": "data/lw20_mock_frames.txt", "config": None,
+        "mode": "lw20-frames", "sensor_ids": ["lw20"],
+    },
 }
 CSV_FIELDS = ["timestamp_ms", "sensor_id", "event", "distance_m", "validity", "health",
               "zone", "alert_active", "near_duration_ms", "message"]
@@ -122,9 +128,12 @@ def public_scenarios():
     for scenario in SCENARIOS.values():
         config = scenario_config(scenario)
         registry_text = (ROOT / scenario["sensors"]).read_text() if scenario.get("sensors") else ""
+        sensors = sensor_definitions(registry_text, config)
+        sensors += [{"sensor_id": sensor_id, "registered_at_ms": 0, "config": config.copy()}
+                    for sensor_id in scenario.get("sensor_ids", [])]
         scenarios.append({"id": scenario["id"], "title": scenario["title"],
                           "description": scenario["description"], "config": config,
-                          "sensors": sensor_definitions(registry_text, config)})
+                          "sensors": sensors})
     return scenarios
 
 
@@ -333,7 +342,8 @@ class Application:
             replay_path.write_bytes(replay_bytes)
             engine_path.write_bytes(engine_bytes)
             engine_path.chmod(0o700)
-            command = [str(engine_path), "--replay", str(replay_path), "--events", str(event_path)]
+            input_option = "--lw20-frames" if scenario.get("mode") == "lw20-frames" else "--replay"
+            command = [str(engine_path), input_option, str(replay_path), "--events", str(event_path)]
             if scenario["config"]:
                 config_path = run_directory / "monitor.conf"
                 config_path.write_text(config_text)
@@ -344,16 +354,18 @@ class Application:
                 command += ["--sensors", str(registry_path)]
             result = subprocess.run(command, cwd=ROOT, capture_output=True, text=True, timeout=10)
             if result.returncode:
-                raise RuntimeError("C++ replay failed: " + (result.stderr.strip() or result.stdout.strip())[:1000])
+                raise RuntimeError("C++ scenario failed: " + (result.stderr.strip() or result.stdout.strip())[:1000])
             events = parse_events(event_path.read_text())
         config = scenario_config(scenario, config_text)
         sensors = sensor_definitions(registry_bytes.decode(), config) if registry_bytes is not None else []
+        sensors += [{"sensor_id": sensor_id, "registered_at_ms": 0, "config": config.copy()}
+                    for sensor_id in scenario.get("sensor_ids", [])]
         # A final TICK may emit no new events, but still belongs to the session.
         timestamps = []
         for line in replay_bytes.decode().split("\n"):
             fields = line.split("#", 1)[0].split()
             if fields:
-                timestamps.append(int(fields[1] if fields[0] == "TICK" else fields[0]))
+                timestamps.append(int(fields[1] if fields[0] in {"TICK", "DISCONNECT"} else fields[0]))
         metadata = {
             "id": uuid.uuid4().hex, "scenario_id": scenario_id, "title": scenario["title"],
             "created_at": datetime.now(timezone.utc).isoformat(timespec="milliseconds"),

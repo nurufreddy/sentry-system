@@ -1,4 +1,6 @@
 #include "detector.h"
+#include "lw20_ascii.h"
+#include "lw20_mock.h"
 #include "monitor.h"
 #include "replay.h"
 #include "simulated_sensor.h"
@@ -774,6 +776,66 @@ void runReplayTests() {
     writeEventCsv(csv, event);
     check(csv.str().find("\"test, \"\"quoted\"\"\"") != string::npos, "CSV escaping");
 }
+
+void runLW20Tests() {
+    LW20AsciiDecoder decoder("lw20");
+    check(!decoder.feed("ldf,0:0.", 0), "partial LW20 reply is not a measurement");
+    const auto first = decoder.feed("80\r\n", 100);
+    check(first && first->sensorId == "lw20" && first->timestampMs == 100 &&
+              first->distanceMeters == 0.8 && first->validity == ReadingValidity::Unknown,
+          "complete LW20 reply uses actual receipt time and meters");
+    const auto latest = decoder.feed("ldf,0:0.70\r\nldf,0:0.60\r\n", 200);
+    check(latest && latest->distanceMeters == 0.6,
+          "a coalesced read supplies only the latest complete distance");
+    check(!decoder.feed("ldf,0:nan\r\nldf,0:1\nwrong:2\r\n", 300),
+          "malformed, unterminated and unrelated replies produce no reading");
+    check(!decoder.feed("ldf,0:0.", 350), "a disconnected fragment waits");
+    decoder.discardPartial();
+    check(!decoder.feed("80\r\n", 400), "a reconnect cannot complete a stale fragment");
+    check(!decoder.feed(string(70, 'x') + "\r\n", 450), "oversized reply is discarded");
+    mustThrow([&] { decoder.feed("ldf,0:1\r\n", 449); }, "backward receipt time rejected");
+    const auto lost = decoder.feed("ldf,0:230\r\n", 500);
+    check(lost && lost->distanceMeters == -1 && decoder.rejectedLines() == 6,
+          "device lost-signal marker cannot become a valid distance in a wider monitor range");
+    mustThrow([&] { LW20AsciiDecoder invalid("bad id"); }, "LW20 identity validation");
+
+    std::istringstream mock("0 6c64662c303a322e30300d0a\nDISCONNECT 5\nTICK 10\n");
+    const auto records = loadLW20Mock(mock);
+    check(records.size() == 3 && records[0].bytes == "ldf,0:2.00\r\n" &&
+              records[1].kind == LW20MockKind::Disconnect && records[2].timestampMs == 10,
+          "mock file preserves raw byte fragments and session ticks");
+    for (const string& contents : {"5 00\n4 00\n", "0 x1\n", "0 0\n", "TICK -1\n",
+                                  "DISCONNECT 1 extra\n", "3600001 ff\n"}) {
+        mustThrow([&] { std::istringstream input(contents); loadLW20Mock(input); },
+                  "invalid mock record rejected before execution");
+    }
+
+    // One virtual minute at 20 Hz: transport silence must become Missing once,
+    // then recover without refreshing health from the clock alone.
+    Monitor longRun;
+    longRun.registerSensor({"lw20", MonitorConfig{}});
+    LW20AsciiDecoder longDecoder("lw20");
+    int missing = 0;
+    int recovered = 0;
+    int outside = 0;
+    for (int sampleIndex = 0; sampleIndex < 1200; ++sampleIndex) {
+        const long long now = sampleIndex * 50;
+        for (const auto& event : longRun.advanceTime(now)) {
+            if (event.type == EventType::SensorMissing) ++missing;
+        }
+        if (sampleIndex >= 400 && sampleIndex < 430) continue;
+        const auto reading = longDecoder.feed("ldf,0:2.00\r\n", now);
+        check(reading.has_value(), "long mock run decodes each complete reply");
+        for (const auto& event : longRun.process(*reading)) {
+            if (event.type == EventType::SensorRecovered) ++recovered;
+            if (event.type == EventType::Outside) ++outside;
+        }
+    }
+    check(missing == 1 && recovered == 1 && outside == 1170 &&
+              longRun.stateFor("lw20")->lastReadingMs == 59950 &&
+              longRun.stateFor("lw20")->health == SensorHealth::Healthy,
+          "one-minute virtual run retains ordered input and one silence/recovery episode");
+}
 }
 
 void runTests() {
@@ -784,5 +846,6 @@ void runTests() {
     runSimulatedSensorConfigTests();
     runMultipleSimulatedSensorTests();
     runReplayTests();
-    cout << "All monitor checks passed (legacy, duration, health, registration, adapter, replay, configuration).\n";
+    runLW20Tests();
+    cout << "All monitor checks passed (legacy, duration, health, registration, adapter, replay, configuration, LW20 mock).\n";
 }
