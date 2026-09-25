@@ -36,9 +36,9 @@ registered-replay: build/sentry
 recovery-replay: build/sentry
 	./build/sentry --sensors data/registered_sensors.conf --replay data/registered_recovery_replay.txt
 
-build/stream_demo: cpp/stream_demo.cpp cpp/simulated_sensor.cpp cpp/detector.cpp cpp/monitor.cpp cpp/replay.cpp $(HEADERS) Makefile
+build/stream_demo: cpp/stream_demo.cpp cpp/stream_profile.cpp cpp/simulated_sensor.cpp cpp/detector.cpp cpp/monitor.cpp cpp/replay.cpp $(HEADERS) Makefile
 	mkdir -p build
-	$(CXX) $(CXXFLAGS) -pthread cpp/stream_demo.cpp cpp/simulated_sensor.cpp cpp/detector.cpp cpp/monitor.cpp cpp/replay.cpp -o $@
+	$(CXX) $(CXXFLAGS) -pthread cpp/stream_demo.cpp cpp/stream_profile.cpp cpp/simulated_sensor.cpp cpp/detector.cpp cpp/monitor.cpp cpp/replay.cpp -o $@
 
 stream-demo: build/stream_demo
 	./build/stream_demo

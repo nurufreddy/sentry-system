@@ -146,6 +146,29 @@ class StreamServerTests(unittest.TestCase):
         self.assertGreaterEqual(run["duration_ms"], max(timestamps, default=0))
         self.assertEqual(run["alert_count"], sum(event["event"] == "ALERT_STARTED" for event in events))
 
+    def test_selected_profile_is_snapshotted_and_saved(self):
+        status, catalog, _ = self.request("GET", "/api/stream-profiles")
+        self.assertEqual(status, 200)
+        self.assertEqual([item["id"] for item in catalog["profiles"]], ["two-sensor", "fault-recovery"])
+        status, run, _ = self.request("POST", "/api/streams", {"profile_id": "fault-recovery"})
+        self.assertEqual(status, 202, run)
+        self.assertEqual(run["profile"], "fault-recovery")
+        self.assertEqual(run["scenario_id"], "stream-fault-recovery")
+        self.assertEqual([item["sensor_id"] for item in run["sensors"]], ["east", "west"])
+        final = self.wait_terminal(run["id"])
+        self.assertEqual(final["status"], "completed", final)
+        self.assert_consistent(final)
+        east = [event["event"] for event in final["events"] if event["sensor_id"] == "east"]
+        self.assertEqual(east, ["SENSOR_MISSING", "SENSOR_RECOVERED", "CHECKING", "SENSOR_ERROR",
+                                "SENSOR_RECOVERED", "CHECKING", "ALERT_STARTED", "ALERT_CLEARED",
+                                "SENSOR_MISSING"])
+        described = subprocess.run([str(STREAM_ENGINE), "--describe", "--profile",
+                                    str(ROOT / "data/stream_profiles/fault_recovery.conf")],
+                                   capture_output=True, check=True, timeout=5).stdout
+        self.assertEqual(final["source_hash"], hashlib.sha256(described).hexdigest())
+        self.assertEqual(final["sources"], json.loads(described)["sources"])
+        self.assertEqual(self.request("GET", "/api/runs/" + run["id"])[1], final)
+
     def test_incremental_events_complete_and_survive_reopen_and_export(self):
         self.assertEqual(self.request("GET", "/api/streams/active")[1], {"run": None})
         run = self.start_stream()
@@ -238,6 +261,8 @@ class StreamServerTests(unittest.TestCase):
             self.assertEqual(self.request("POST", path, {}, {"Origin": "https://untrusted.example"})[0], 403)
         self.assertEqual(self.request("GET", "/api/streams/active", headers={"Host": "untrusted.example"})[0], 403)
         self.assertEqual(self.request("POST", missing_stop, {})[0], 404)
+        for profile_id in ("missing", "../../outside", 5):
+            self.assertEqual(self.request("POST", "/api/streams", {"profile_id": profile_id})[0], 400)
         self.assertEqual(self.request("GET", "/api/runs")[1], {"runs": []})
 
     def engine_fixture(self, name, suffix, exit_code):

@@ -53,6 +53,8 @@ stream_demo
 stream_demo --help
 stream_demo --describe
 stream_demo --events NEW_CSV
+stream_demo --profile FILE [--events NEW_CSV]
+stream_demo --describe --profile FILE
 ```
 
 Build it with `make build/stream_demo`, then run `./build/stream_demo`. `make stream-demo` builds and runs the same simulation without a file output option.
@@ -62,9 +64,29 @@ make build/stream_demo
 ./build/stream_demo --events build/stream-events.csv
 ```
 
-`--events` requires a new output path whose parent directory already exists. The file is created exclusively before the simulation starts; an existing path, including a symbolic link, is refused without changing its contents. Choose a new filename for another run. Both `--help` and `--describe` must appear alone.
+`--events` requires a new output path whose parent directory already exists. The file is created exclusively before the simulation starts; an existing path, including a symbolic link, is refused without changing its contents. Choose a new filename for another run. `--help` appears alone. `--describe` may be combined with `--profile`, but not `--events`.
 
-`--describe` prints JSON without starting a simulation or creating a log. It identifies the `two-sensor` profile, `timestamp_unit: "ms"`, effective monitor `config`, registered `sensors`, and `sources` with IDs, first-reading offsets, sample intervals, and distance sequences. Description and execution use the same C++ configuration factory. The service reads this descriptor from its executable snapshot to record the actual profile used.
+`--describe` prints JSON without starting a simulation or creating a log. It identifies the selected profile, `timestamp_unit: "ms"`, effective monitor `config`, registered `sensors`, and `sources` with IDs, first-reading offsets, sample intervals, and distance sequences. Description and execution use the same validated profile. The service reads this descriptor from its executable and profile snapshots to record the settings actually used.
+
+### Streaming profile format
+
+The built-in `two-sensor` profile remains the default. A file can supply a different finite simulation:
+
+```ini
+[profile]
+id=fault-recovery
+[monitor]
+zone_m=1
+missing_after_ms=1000
+[sensor east]
+first_reading_ms=1200
+sample_interval_ms=250
+distances_m=0.8,9,0.7,0.6,2
+```
+
+`[monitor]` accepts the same six keys as [configuration and detection rules](#configuration-and-detection-rules); omitted keys use the defaults. Each `[sensor ID]` needs `first_reading_ms`, `sample_interval_ms`, and `distances_m`. Sensor and profile IDs use 1–64 letters, digits, `_`, or `-`. All timestamps and intervals are nonnegative integer milliseconds from one steady-clock session origin; distances are finite meters. An empty `distances_m=` registers a sensor that never sends a reading. Out-of-range finite values, such as 9 m with a 4 m maximum, exercise the monitor's invalid-reading path.
+
+The loader rejects duplicate sections/keys, unknown settings, malformed values, and profiles exceeding the finite bounds before creating an event file. A profile is at most 64 KiB, has 1–8 sensors with at most 32 readings each, limits first readings to 10 seconds and intervals to 50–2000 ms, and requires the last scheduled reading plus the missing timeout to fit within 12 seconds. `missing_after_ms` is at most 4000. The service offers only its listed, repository-owned profiles; a caller cannot submit an arbitrary file path.
 
 With logging enabled, the terminal still receives its normal output. The CSV contains the header and monitor events in emission order, using the shared [event schema](#event-csv). Events from both clock checks and readings are included with their actual session timestamps. Startup, completion, and observation-progress messages are terminal output only.
 
@@ -232,7 +254,7 @@ make dashboard
 
 Open [http://127.0.0.1:8765](http://127.0.0.1:8765) in a browser. Keep the terminal running; press **Ctrl+C** there to stop the service. `make dashboard` rebuilds both C++ executables when needed before starting Python.
 
-Select **Start live simulation** to run the two-sensor profile. North and south appear from registration time 0; the display follows persisted engine events for roughly three seconds. **Stop simulation** requests an early stop and preserves saved events. The session status becomes `completed`, `stopped`, or `failed`; the history remains available for playback and CSV export. Starting another stream or replay is disabled while a stream runs.
+Choose a simulation profile, then select **Start live simulation**. The built-in north/south example and the file-backed **Fault and recovery** example register sensors at time 0. The display follows persisted engine events. **Stop simulation** requests an early stop and preserves saved events. The session status becomes `completed`, `stopped`, or `failed`; the history remains available for playback and CSV export. Starting another stream or replay is disabled while a stream runs.
 
 While running, the browser polls about every 200 ms and labels the display **State at latest saved event**. Its clock follows the latest persisted event timestamp, not elapsed browser time. Playback controls and browser CSV export become available after the stream ends. Reloading the page discovers an active stream; losing the browser connection does not stop the simulation. Failed updates leave the last saved state visible and retry automatically.
 
@@ -276,14 +298,15 @@ The dashboard uses the following endpoints on the same local server:
 | `GET /api/health` | Replay-engine `status` (`ready` or `engine_missing`), boolean `stream_engine_available`, and `mode: "simulation"` |
 | `GET /api/scenarios` | Available scenario IDs, descriptions, defaults, and expected sensor definitions |
 | `POST /api/runs` | Execute a scenario and save a session; JSON body with `scenario_id` set to `proximity`, `long-range`, `registered`, or `recovery` |
-| `POST /api/streams` | Start the fixed two-sensor simulation; JSON body `{}`; return `202` with the initial session |
+| `GET /api/stream-profiles` | Available streaming profile IDs, titles, and descriptions |
+| `POST /api/streams` | Start a simulation; JSON body `{}` for the default or `{"profile_id":"fault-recovery"}`; return `202` with the initial session |
 | `GET /api/streams/active` | `{ "run": <session or null> }` for the stream currently owned by this server |
 | `POST /api/streams/{id}/stop` | Request stop; JSON body `{}`; return `202` with the current session snapshot |
 | `GET /api/runs` | Newest 100 sessions with metadata |
 | `GET /api/runs/{id}` | One saved session with ordered events |
 | `GET /api/runs/{id}/events.csv` | Download all committed events; for a running stream this is the current saved prefix |
 
-Replay creation returns `201` on success. Replay and stream creation return `409` while either execution type holds the shared run lock. Stream start and stop are asynchronous; poll the session endpoint until `status` is terminal. Repeating stop for a terminal stream returns its unchanged result. An unknown stream ID returns `404`; attempting to stop a replay returns `409`. Stream POST requests require an empty JSON object: additional fields return `400`, and a non-JSON content type returns `415`. Startup errors return `500`; failures after a stream is created are recorded on that session.
+Replay creation returns `201` on success. Replay and stream creation return `409` while either execution type holds the shared run lock. Stream start and stop are asynchronous; poll the session endpoint until `status` is terminal. Repeating stop for a terminal stream returns its unchanged result. An unknown stream ID returns `404`; attempting to stop a replay returns `409`. Stream POST requests accept `{}` or one known `profile_id`; other fields and IDs return `400`, and a non-JSON content type returns `415`. Startup errors return `500`; failures after a stream is created are recorded on that session.
 
 Scenario IDs are restricted to the supplied examples; the API does not accept arbitrary paths, commands, or stream configuration. Non-finite measurements use JSON `null` for `distance_m` while `distance_raw` retains their original CSV text for export.
 
@@ -297,7 +320,7 @@ Streaming sessions add the following fields. Existing replay sessions retain the
 | `status` | `"running"`, `"completed"`, `"stopped"`, or `"failed"` |
 | `error` | Failure reason, or `null` |
 | `ended_at` | UTC calendar timestamp when finalized or recovered, or `null` while running |
-| `profile` | `"two-sensor"` |
+| `profile` | Selected profile ID, currently `"two-sensor"` or `"fault-recovery"` |
 | `sources` | Source definitions with `sensor_id`, `first_reading_ms`, `sample_interval_ms`, and `distances_m` |
 
 Stream `source_hash` hashes the descriptor output; replay `source_hash` hashes the input replay file. In both cases `engine_hash` identifies the executable snapshot used. Events have contiguous zero-based `seq` values and stream timestamps are nondecreasing; multiple transitions at the same timestamp retain engine emission order.

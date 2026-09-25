@@ -56,6 +56,75 @@ class StreamCommandLineTests(unittest.TestCase):
                                 for sensor in profile["sensors"]))
             self.assertEqual(list(Path(directory).iterdir()), [])
 
+    def test_file_profile_changes_sources_and_fault_transitions(self):
+        profile_path = ROOT / "data/stream_profiles/fault_recovery.conf"
+        described = self.run_cli("--describe", "--profile", profile_path)
+        self.assertEqual(described.returncode, 0, described.stderr)
+        profile = json.loads(described.stdout)
+        self.assertEqual(profile["profile"], "fault-recovery")
+        self.assertEqual([source["sensor_id"] for source in profile["sources"]], ["east", "west"])
+        self.assertEqual(profile["sources"][0]["distances_m"], [0.8, 9, 0.7, 0.6, 2])
+        with tempfile.TemporaryDirectory() as directory:
+            log = Path(directory) / "events.csv"
+            result = self.run_cli("--profile", profile_path, "--events", log)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            events = parse_events(log.read_text())
+            east = [event["event"] for event in events if event["sensor_id"] == "east"]
+            self.assertEqual(east, ["SENSOR_MISSING", "SENSOR_RECOVERED", "CHECKING", "SENSOR_ERROR",
+                                    "SENSOR_RECOVERED", "CHECKING", "ALERT_STARTED", "ALERT_CLEARED",
+                                    "SENSOR_MISSING"])
+            self.assertEqual(events[-1]["event"], "SENSOR_MISSING")
+            self.assertEqual({event["sensor_id"] for event in events}, {"east", "west"})
+
+    def test_custom_monitor_settings_and_silent_sensor_are_effective(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            profile_path = root / "custom.conf"
+            profile_path.write_text(
+                "[profile]\nid=custom\n[monitor]\nmax_distance_m=20\nzone_m=10\n"
+                "required_duration_ms=100\nmax_sample_gap_ms=700\nmissing_after_ms=1200\n"
+                "[sensor near]\nfirst_reading_ms=0\nsample_interval_ms=150\n"
+                "distances_m=5,4,11\n[sensor silent]\nfirst_reading_ms=0\n"
+                "sample_interval_ms=100\ndistances_m=\n"
+            )
+            described = self.run_cli("--profile", profile_path, "--describe")
+            self.assertEqual(described.returncode, 0, described.stderr)
+            definition = json.loads(described.stdout)
+            self.assertEqual(definition["config"]["zone_m"], 10)
+            self.assertEqual(definition["config"]["required_duration_ms"], 100)
+            self.assertEqual(definition["sources"][1]["distances_m"], [])
+            log = root / "events.csv"
+            result = self.run_cli("--events", log, "--profile", profile_path)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            events = parse_events(log.read_text())
+            near = [event["event"] for event in events if event["sensor_id"] == "near"]
+            self.assertEqual(near, ["CHECKING", "ALERT_STARTED", "ALERT_CLEARED", "SENSOR_MISSING"])
+            silent = [event for event in events if event["sensor_id"] == "silent"]
+            self.assertEqual([event["event"] for event in silent], ["SENSOR_MISSING"])
+            self.assertGreaterEqual(silent[0]["timestamp_ms"], 1200)
+
+    def test_bad_file_profile_fails_before_event_log_creation(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            profile = root / "profile.conf"
+            log = root / "events.csv"
+            base = ("[profile]\nid=custom\n[monitor]\nzone_m=1\n"
+                    "[sensor east]\nfirst_reading_ms=0\nsample_interval_ms=100\n"
+                    "distances_m=0.8,2\n")
+            invalid = (base.replace("id=custom", "id=bad,name"),
+                       base.replace("sample_interval_ms=100", "sample_interval_ms=0"),
+                       base.replace("distances_m=0.8,2", "distances_m=nan"),
+                       base.replace("zone_m=1", "zone_m=500"),
+                       base.replace("first_reading_ms=0", "first_reading_ms=11900"),
+                       base + "[sensor east]\nfirst_reading_ms=0\n",
+                       base.replace("distances_m=0.8,2\n", ""))
+            for contents in invalid:
+                with self.subTest(contents=contents):
+                    profile.write_text(contents)
+                    self.assert_not_started(self.run_cli("--profile", profile, "--events", log))
+                    self.assertFalse(log.exists())
+            self.assertEqual(set(root.iterdir()), {profile})
+
     def test_sigterm_closes_csv_and_reports_interruption(self):
         with tempfile.TemporaryDirectory() as directory:
             log = Path(directory) / "interrupted.csv"

@@ -47,7 +47,10 @@
           <p class="scenario-note">Each run is saved locally. Ranges are simulation settings, not hardware capability.</p>
           <section class="stream-controls" aria-labelledby="stream-title">
             <p class="eyebrow">LIVE SIMULATION</p><h3 id="stream-title">Stream simulated sensors</h3>
-            <p class="stream-description">North and south report over about three seconds. Events are saved as they arrive.</p>
+            <p class="stream-description">Choose a finite sensor simulation. Events are saved as they arrive.</p>
+            <label class="stream-profile-label" for="stream-profile">Simulation profile</label>
+            <select id="stream-profile" disabled aria-describedby="stream-profile-description"></select>
+            <p id="stream-profile-description" class="stream-description">Loading profiles…</p>
             <div class="stream-actions"><button id="start-stream" class="secondary-button" disabled>Start live simulation</button><button id="stop-stream" class="secondary-button stop-button" disabled>Stop simulation</button></div>
             <p id="stream-status" class="stream-status" role="status">Connecting to the local service…</p>
             <button id="open-stream" class="stream-link" hidden>View active simulation</button>

@@ -1,12 +1,13 @@
 #include "monitor.h"
 #include "replay.h"
 #include "simulated_sensor.h"
+#include "stream_profile.h"
 
 #include <algorithm>
-#include <array>
 #include <cerrno>
 #include <chrono>
 #include <csignal>
+#include <fstream>
 #include <iomanip>
 #include <iostream>
 #include <optional>
@@ -16,6 +17,7 @@
 #include <system_error>
 #include <thread>
 #include <utility>
+#include <vector>
 
 #include <fcntl.h>
 #include <unistd.h>
@@ -31,14 +33,9 @@ void requestStop(int signal) {
     stopSignal = signal;
 }
 
-std::array<SimulatedSensorConfig, 2> sourceConfigs() {
-    return {SimulatedSensorConfig{},
-            SimulatedSensorConfig{"south", {2.5, 2.4, 2.3, 2.2, 2.1, 2.0, 2.2, 2.4}, 0, 250}};
-}
-
-void describe() {
-    const MonitorConfig config;
-    const auto sources = sourceConfigs();
+void describe(const StreamProfile& profile) {
+    const auto& config = profile.monitor;
+    const auto& sources = profile.sources;
     const auto writeConfig = [&] {
         cout << "{\"min_distance_m\":" << config.minDistanceMeters
              << ",\"max_distance_m\":" << config.maxDistanceMeters
@@ -47,7 +44,8 @@ void describe() {
              << ",\"max_sample_gap_ms\":" << config.maxSampleGapMs
              << ",\"missing_after_ms\":" << config.missingAfterMs << '}';
     };
-    cout << std::setprecision(17) << "{\"profile\":\"two-sensor\",\"timestamp_unit\":\"ms\",\"config\":";
+    cout << std::setprecision(17) << "{\"profile\":\"" << profile.id
+         << "\",\"timestamp_unit\":\"ms\",\"config\":";
     writeConfig();
     cout << ",\"sensors\":[";
     for (std::size_t i = 0; i < sources.size(); ++i) {
@@ -127,21 +125,11 @@ private:
     int descriptor_ = -1;
 };
 
-std::optional<std::string> eventPath(int argc, char* argv[]) {
-    if (argc == 1) return std::nullopt;
-    if (argc == 3 && std::string{argv[1]} == "--events") {
-        const std::string path = argv[2];
-        if (!path.empty() && path.rfind("--", 0) != 0) return path;
-    }
-    throw std::invalid_argument("Usage: stream_demo [--events NEW_CSV], stream_demo --help, or stream_demo --describe");
-}
-
-int runDemo(const std::optional<std::string>& path) {
-    const auto configs = sourceConfigs();
-    std::array<SimulatedSensor, 2> sensors{
-        SimulatedSensor{configs[0]}, SimulatedSensor{configs[1]}
-    };
-    const MonitorConfig monitorConfig;
+int runDemo(const StreamProfile& profile, const std::optional<std::string>& path) {
+    std::vector<SimulatedSensor> sensors;
+    sensors.reserve(profile.sources.size());
+    for (const auto& source : profile.sources) sensors.emplace_back(source);
+    const MonitorConfig& monitorConfig = profile.monitor;
     Monitor monitor(monitorConfig);
     for (const auto& sensor : sensors) {
         monitor.registerSensor({sensor.sensorId(), monitorConfig});
@@ -162,7 +150,8 @@ int runDemo(const std::optional<std::string>& path) {
     std::optional<long long> streamsFinishedAtMs;
     const long long observationDurationMs = monitorConfig.missingAfterMs;
 
-    cout << "north and south registered; starting simulated streams..." << std::endl;
+    if (profile.id == "two-sensor") cout << "north and south registered; starting simulated streams..." << std::endl;
+    else cout << "Profile " << profile.id << " registered " << sensors.size() << " simulated sensors..." << std::endl;
 
     while (!stopSignal) {
         const auto elapsedMs = std::chrono::duration_cast<milliseconds>(
@@ -186,7 +175,8 @@ int runDemo(const std::optional<std::string>& path) {
         if (!streamsFinishedAtMs && std::all_of(sensors.begin(), sensors.end(),
                 [](const SimulatedSensor& sensor) { return sensor.finished(); })) {
             streamsFinishedAtMs = elapsedMs;
-            cout << "Both simulated streams finished; observing silence for "
+            cout << (profile.id == "two-sensor" ? "Both simulated streams finished; observing silence for "
+                                               : "All simulated streams finished; observing silence for ")
                  << observationDurationMs << " ms..." << std::endl;
         }
 
@@ -208,22 +198,46 @@ int runDemo(const std::optional<std::string>& path) {
 int main(int argc, char* argv[]) {
     try {
         if (argc == 2 && std::string{argv[1]} == "--help") {
-            cout << "Usage: stream_demo [--events NEW_CSV]\n"
-                 << "Run two simulated sensors and observe silence after their inputs end.\n"
+            cout << "Usage: stream_demo [--profile FILE] [--events NEW_CSV]\n"
+                 << "       stream_demo --describe [--profile FILE]\n"
+                 << "Run finite simulated sensors and observe silence after their inputs end.\n"
+                 << "--profile loads a validated simulation definition.\n"
                  << "--events creates a new CSV using the replay event schema.\n"
                  << "--describe prints the simulation profile as JSON without starting a run.\n"
                  << "The parent directory must exist; existing paths are refused.\n";
             return 0;
         }
-        if (argc == 2 && std::string{argv[1]} == "--describe") {
-            describe();
+        std::optional<std::string> eventPath;
+        std::optional<std::string> profilePath;
+        bool description = false;
+        for (int i = 1; i < argc; ++i) {
+            const std::string option = argv[i];
+            if (option == "--describe" && !description) description = true;
+            else if ((option == "--events" || option == "--profile") && i + 1 < argc) {
+                const std::string value = argv[++i];
+                if (value.empty() || value.rfind("--", 0) == 0) throw std::invalid_argument("Missing option value");
+                if (option == "--events" && !eventPath) eventPath = value;
+                else if (option == "--profile" && !profilePath) profilePath = value;
+                else throw std::invalid_argument("Duplicate option");
+            } else {
+                throw std::invalid_argument("Usage: stream_demo [--profile FILE] [--events NEW_CSV] or --describe [--profile FILE]");
+            }
+        }
+        if (description && eventPath) throw std::invalid_argument("--describe cannot create an event log");
+        StreamProfile profile = defaultStreamProfile();
+        if (profilePath) {
+            std::ifstream input(*profilePath);
+            if (!input) throw std::runtime_error("Cannot open stream profile: " + *profilePath);
+            profile = loadStreamProfile(input);
+        }
+        if (description) {
+            describe(profile);
             return 0;
         }
-        const auto path = eventPath(argc, argv);
         if (std::signal(SIGTERM, requestStop) == SIG_ERR || std::signal(SIGINT, requestStop) == SIG_ERR) {
             throw std::runtime_error("Cannot install stream shutdown handlers");
         }
-        return runDemo(path);
+        return runDemo(profile, eventPath);
     } catch (const std::exception& error) {
         std::cerr << "stream_demo: " << error.what() << '\n';
         return 1;

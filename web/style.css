@@ -16,6 +16,8 @@
 
 .stream-controls{border-top:1px solid var(--line);margin-top:18px;padding:20px 23px;grid-column:1 / -1}
 .stream-controls h3{font-size:13px;margin:0 0 8px}
+.stream-profile-label{display:block;margin-top:14px;color:var(--muted);font:10px var(--mono)}
+#stream-profile{display:block;width:100%;margin-top:6px;padding:8px;background:var(--panel);border:1px solid var(--line);border-radius:4px;color:var(--text);font-size:11px}
 .stream-description,.stream-status,.stream-error{font-size:10px;line-height:1.6;margin:9px 0;color:var(--muted)}
 .stream-actions{display:flex;flex-wrap:wrap;gap:8px;margin:13px 0}
 .stream-actions button{flex:1 1 110px;min-height:35px}

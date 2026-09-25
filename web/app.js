@@ -1,6 +1,6 @@
 'use strict';
 const $ = (id) => document.getElementById(id);
-const state = {scenarios: [], runs: [], run: null, cursor: 0, playing: false, busy: false,
+const state = {scenarios: [], streamProfiles: [], selectedProfile: 'two-sensor', runs: [], run: null, cursor: 0, playing: false, busy: false,
   selectedScenario: 'long-range', sensorFilter: 'all', eventFilter: 'all', lastFrame: 0, loadVersion: 0,
   connected: false, engineReady: false, streamReady: false, refreshing: false, stopping: false, stopRequestedId: null,
   activeStream: null, lastStream: null, liveVersion: 0, pollTimer: null, pollInFlight: false,
@@ -28,6 +28,7 @@ function renderControls() {
   $('refresh').disabled = state.busy || state.refreshing || state.stopping;
   $('run').disabled = unavailable || active || !state.engineReady;
   $('start-stream').disabled = unavailable || active || !state.streamReady;
+  $('stream-profile').disabled = unavailable || active || !state.streamReady;
   $('stop-stream').disabled = !active || stopping || !state.connected;
   $('stop-stream').textContent = stopping ? 'Stopping…' : 'Stop simulation';
   $('open-stream').hidden = !active || state.activeStream.id === state.run?.id;
@@ -74,6 +75,14 @@ function renderScenarios() {
     renderScenarioConfig();
   }));
   renderScenarioConfig();
+}
+function renderStreamProfiles() {
+  if (!state.streamProfiles.some((item) => item.id === state.selectedProfile)) state.selectedProfile = state.streamProfiles[0]?.id || 'two-sensor';
+  $('stream-profile').innerHTML = state.streamProfiles.map((item) =>
+    `<option value="${escapeHtml(item.id)}">${escapeHtml(item.title)}</option>`).join('');
+  $('stream-profile').value = state.selectedProfile;
+  $('stream-profile-description').textContent = state.streamProfiles.find((item) => item.id === state.selectedProfile)?.description || '';
+  renderControls();
 }
 function renderSessions() {
   $('session-count').textContent = state.runs.length;
@@ -237,6 +246,10 @@ function render() {
 }
 function selectRun(run, autoplay = false) {
   state.run = run;
+  if (run.kind === 'stream' && state.streamProfiles.some((item) => item.id === run.profile)) {
+    state.selectedProfile = run.profile;
+    renderStreamProfiles();
+  }
   state.cursor = isRunning(run) ? latestEventTime(run) : autoplay ? 0 : run.duration_ms;
   state.playing = !isRunning(run) && autoplay && run.duration_ms > 0;
   state.lastFrame = 0;
@@ -337,8 +350,9 @@ async function refresh() {
   renderControls();
   error();
   try {
-    const [scenarios, runs, health, active] = await Promise.all([api('/api/scenarios'), api('/api/runs'), api('/api/health'), api('/api/streams/active')]);
+    const [scenarios, profiles, runs, health, active] = await Promise.all([api('/api/scenarios'), api('/api/stream-profiles'), api('/api/runs'), api('/api/health'), api('/api/streams/active')]);
     state.scenarios = scenarios.scenarios;
+    state.streamProfiles = profiles.profiles;
     state.runs = runs.runs;
     state.connected = true;
     state.engineReady = health.status === 'ready';
@@ -348,7 +362,7 @@ async function refresh() {
     streamError(); streamError('', 'poll');
     $('connection').textContent = health.status === 'ready' ? '● Engine connected' : 'Engine missing';
     $('connection').className = 'connection ' + (health.status === 'ready' ? 'ready' : 'offline');
-    renderScenarios(); renderSessions();
+    renderScenarios(); renderStreamProfiles(); renderSessions();
     if (health.status !== 'ready') error('Build the C++ engine with make, then refresh.');
     if (selection === state.loadVersion && !state.run) {
       const requested = new URLSearchParams(location.search).get('run');
@@ -395,7 +409,7 @@ $('start-stream').addEventListener('click', async () => {
   renderControls();
   error(); streamError();
   try {
-    const run = await api('/api/streams', {method:'POST', headers:{'Content-Type':'application/json'}, body:'{}'});
+    const run = await api('/api/streams', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({profile_id:state.selectedProfile})});
     state.activeStream = isRunning(run) ? run : null;
     state.lastStream = run;
     rememberRun(run);
@@ -424,6 +438,10 @@ $('stop-stream').addEventListener('click', async () => {
   finally { state.stopping = false; renderControls(); schedulePoll(0); }
 });
 $('open-stream').addEventListener('click', () => { if (state.activeStream) loadRun(state.activeStream.id); });
+$('stream-profile').addEventListener('change', () => {
+  state.selectedProfile = $('stream-profile').value;
+  $('stream-profile-description').textContent = state.streamProfiles.find((item) => item.id === state.selectedProfile)?.description || '';
+});
 $('play').addEventListener('click', () => {
   if (!state.run || isRunning(state.run)) return;
   if (state.cursor >= state.run.duration_ms) state.cursor = 0;

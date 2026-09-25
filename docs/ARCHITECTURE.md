@@ -88,7 +88,7 @@ For each requested replay, the service copies the replay input, optional configu
 
 SQLite stores the completed session and ordered events in one transaction. Metadata includes effective global and per-sensor settings, session duration, counts, and SHA-256 hashes of the replay, executable, and optional registry. A final clock tick contributes to session duration even when it emits no event. Successful sessions may contain zero events.
 
-A streaming session snapshots the streaming executable, then invokes that copy with `--describe`. The JSON descriptor and executable are hashed, and the validated descriptor supplies the saved monitor settings, registered sensors, and source schedules. The descriptor uses the same C++ configuration factory as execution. The service currently accepts the fixed `two-sensor` profile; requests cannot supply paths or custom profiles.
+A streaming session snapshots the streaming executable and any selected profile file, then invokes the copies with `--describe`. The JSON descriptor and executable are hashed, and the validated descriptor supplies the saved monitor settings, registered sensors, and source schedules. Description and execution use the same profile snapshot. The service accepts only its listed `two-sensor` and `fault-recovery` profiles; requests cannot supply paths or custom files.
 
 The stream is stored as `running` before the worker starts. Every accepted event and its updated session counts are committed together. Reads use a transaction so metadata and events describe the same committed prefix. Stream `duration_ms` is the latest saved event timestamp, not wall-clock runtime. On successful process completion the status becomes `completed`; a graceful early stop becomes `stopped`; an engine, parsing, timeout, or storage-path failure is reported as `failed` when finalization can be persisted. Events committed before a failure remain available.
 
@@ -104,7 +104,7 @@ A stop request is asynchronous. The manager signals the C++ process, which stops
 
 On startup, after acquiring database ownership, the service marks any previously `running` stream `failed` with an interruption reason. Its committed events remain intact. Interrupted streams are not resumed. This preserves a usable event prefix after an abrupt exit; it does not guarantee recovery of records that had not reached SQLite.
 
-The current finite stream worker polls output approximately every 50 ms, has a 15-second execution limit, and checks a 1 MiB limit on each event and diagnostic file. These limits bound the current demonstration; they are not a continuous monitoring service or a real-time scheduling guarantee.
+The current finite stream worker polls output approximately every 50 ms, has a 15-second execution limit, and checks a 1 MiB limit on each event and diagnostic file. Profile validation limits source count, readings, and scheduled duration before a run is created. These bounds do not establish real-time scheduling or physical sensor performance.
 
 ## Presentation and deployment boundary
 
@@ -112,7 +112,7 @@ The browser displays stored C++ events and distance observations. During a runni
 
 The display marks measurements stale based on their age at the selected session timestamp and the saved sensor configuration. It does not generate Missing, recovery, or alert transitions. Distance charts do not imply object location or bearing.
 
-The HTTP service binds to loopback, validates local Host headers, rejects cross-origin writes, and exposes only predefined replay scenarios and the finite two-sensor stream. The service has no user authentication or supported public deployment configuration.
+The HTTP service binds to loopback, validates local Host headers, rejects cross-origin writes, and exposes only predefined replay scenarios and listed finite stream profiles. The service has no user authentication or supported public deployment configuration.
 
 The current configuration ranges, including synthetic kilometer-scale scenarios, exercise software behavior. Detection range, accuracy, and environmental reliability require physical measurements and controlled validation.
 

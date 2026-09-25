@@ -23,7 +23,7 @@ import threading
 from urllib.parse import urlsplit
 import uuid
 
-from sentry_stream import StreamBusy, StreamManager, StreamNotFound
+from sentry_stream import PROFILES, StreamBusy, StreamManager, StreamNotFound
 
 ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_CONFIG = {
@@ -402,6 +402,11 @@ def create_server(app, port=8765):
             try:
                 if path == "/api/scenarios":
                     return self.send_json(200, {"scenarios": public_scenarios()})
+                if path == "/api/stream-profiles":
+                    return self.send_json(200, {"profiles": [
+                        {"id": key, "title": item["title"], "description": item["description"]}
+                        for key, item in PROFILES.items()
+                    ]})
                 if path == "/api/runs":
                     return self.send_json(200, {"runs": app.store.list_runs()})
                 if path == "/api/health":
@@ -454,10 +459,16 @@ def create_server(app, port=8765):
                     return self.send_json(400, {"error": "Invalid request size"})
                 body = json.loads(self.rfile.read(length))
                 if path != "/api/runs":
-                    if not isinstance(body, dict) or body:
+                    if not isinstance(body, dict):
+                        return self.send_json(400, {"error": "Supply a JSON object"})
+                    if stop and body:
                         return self.send_json(400, {"error": "Supply an empty JSON object"})
+                    if not stop and (set(body) not in (set(), {"profile_id"})
+                                     or ("profile_id" in body and (not isinstance(body["profile_id"], str)
+                                                                  or body["profile_id"] not in PROFILES))):
+                        return self.send_json(400, {"error": "Supply a known profile_id or an empty JSON object"})
                     try:
-                        result = app.streams.stop(stop[1]) if stop else app.streams.start()
+                        result = app.streams.stop(stop[1]) if stop else app.streams.start(body.get("profile_id", "two-sensor"))
                         return self.send_json(202, result)
                     except StreamNotFound:
                         return self.send_json(404, {"error": "Streaming session not found"})

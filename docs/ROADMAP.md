@@ -7,28 +7,31 @@ Sentry currently provides a local simulation platform for distance-based monitor
 - A C++ monitoring engine with per-sensor settings, sustained-proximity alerts, measurement validation, missing-input detection, and recovery.
 - Explicit expected-sensor registration and timestamped replay, including clock ticks without measurements.
 - Two configurable simulated sources sharing a monotonic clock, with independent state and bounded observation after input ends.
+- A validated profile format with selectable two-sensor and fault/recovery streaming examples.
 - Replay and streaming CSV event export, including refusal to overwrite existing logs and failure reporting for streaming log creation and output.
 - Service-owned streaming sessions with start/stop controls, ordered incremental persistence, completion/failure states, and interrupted-session recovery.
 - A local Python API, SQLite session history, live simulated events, and browser playback with distance charts and event filters.
 - Automated engine, CLI, and service checks, plus a repository CI workflow.
 
-The browser can start a finite two-sensor simulation, follow its persisted events, stop it early, and reopen the saved result. Recorded replay sessions remain available. Standalone streaming CSV import, physical sensors, object recognition, tracking, fusion, and connected stations are not yet implemented.
+The browser can select a finite simulation, follow its persisted events, stop it early, and reopen the saved result. Recorded replay sessions remain available. Standalone streaming CSV import, physical sensors, object recognition, tracking, fusion, and connected stations are not yet implemented.
+
+## Completed integration milestone
+
+### Configure streaming scenarios
+
+The built-in north/south profile and a file-backed fault/recovery profile exercise the same engine, service lifecycle, and dashboard. File profiles can change source IDs, finite reading sequences, timing, and monitor settings without C++ edits. The service snapshots the selected file and exposes only listed profiles.
+
+Implemented checks:
+
+- Profile IDs, sensor IDs, source sequences, timing, and monitor settings have explicit units and finite bounds.
+- The whole profile is validated before event-log or session creation; execution and saved metadata use the same snapshot.
+- The examples cover startup silence, invalid measurements, recovery, and sustained proximity.
+- Existing stop, failure, concurrency, recovery, and persistence behavior remains under automated checks.
+- Saved sessions retain the selected profile ID, effective settings, and source schedules; old sessions remain readable.
 
 ## Planned milestones
 
-### 1. Configure streaming scenarios
-
-Move the current fixed streaming profile into validated scenario definitions so different input schedules and sensor faults can exercise the same lifecycle without changing application code.
-
-Completion criteria:
-
-- Define a profile format for sensor IDs, source sequences, timing, and monitor settings, with explicit units and finite execution bounds.
-- Validate the whole profile before creating a run or event log, and use the same effective definition for execution and saved metadata.
-- Provide selectable examples covering startup silence, invalid measurements, recovery, and sustained proximity; retain the current two-sensor example.
-- Keep stop, failure, concurrency, restart recovery, and ordered persistence behavior under automated checks.
-- Display saved profile settings and preserve compatibility with existing replay and streaming sessions.
-
-### 2. Integrate one physical sensor
+### 1. Integrate one physical sensor
 
 Define the first measurement use case and select a device against it. Required inputs include the observed target or phenomenon, operating environment, useful distance range, sampling rate, acceptable delay, and expected errors.
 
@@ -41,7 +44,7 @@ Completion criteria:
 
 Device selection and integration effort depend on the agreed requirements. Synthetic configuration values are not hardware acceptance criteria.
 
-### 3. Validate the integrated prototype
+### 2. Validate the integrated prototype
 
 Establish measured operating limits before expanding the system.
 

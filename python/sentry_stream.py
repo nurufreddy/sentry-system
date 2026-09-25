@@ -31,6 +31,18 @@ MAX_FILE_BYTES = 1024 * 1024
 MAX_DESCRIPTOR_BYTES = 65536
 MAX_RUNTIME_SECONDS = 15
 POLL_SECONDS = 0.05
+PROFILES = {
+    "two-sensor": {
+        "title": "Two-sensor stream",
+        "description": "Nearby detection, startup silence, and recovery with north and south.",
+        "file": None,
+    },
+    "fault-recovery": {
+        "title": "Fault and recovery",
+        "description": "An invalid east reading interrupts detection before recovery and a later alert.",
+        "file": "data/stream_profiles/fault_recovery.conf",
+    },
+}
 
 
 class StreamBusy(RuntimeError):
@@ -61,17 +73,18 @@ def _config(config):
         raise ValueError("Invalid stream configuration bounds")
 
 
-def _descriptor(data):
+def _descriptor(data, expected_profile="two-sensor"):
     def invalid_constant(value):
         raise ValueError("Non-finite JSON value: " + value)
 
     value = json.loads(data, parse_constant=invalid_constant)
-    if not isinstance(value, dict) or value.get("profile") != "two-sensor" or value.get("timestamp_unit") != "ms":
+    if not isinstance(value, dict) or value.get("profile") != expected_profile or value.get("timestamp_unit") != "ms":
         raise ValueError("Unsupported streaming engine descriptor")
     _config(value.get("config"))
     sensors, sources = value.get("sensors"), value.get("sources")
-    if not isinstance(sensors, list) or not isinstance(sources, list) or len(sensors) != 2 or len(sources) != 2:
-        raise ValueError("Expected two registered streaming sources")
+    if (not isinstance(sensors, list) or not isinstance(sources, list)
+            or not 1 <= len(sensors) <= 8 or len(sources) != len(sensors)):
+        raise ValueError("Expected one to eight registered streaming sources")
     sensor_ids = set()
     for sensor in sensors:
         if not isinstance(sensor, dict):
@@ -91,11 +104,16 @@ def _descriptor(data):
         if not isinstance(source_id, str) or source_id not in sensor_ids or source_id in source_ids:
             raise ValueError("Invalid stream source ID")
         source_ids.add(source_id)
-        if not _integer(source.get("first_reading_ms")) or not _integer(source.get("sample_interval_ms"), 1):
+        if (not _integer(source.get("first_reading_ms")) or source["first_reading_ms"] > 10000
+                or not _integer(source.get("sample_interval_ms"), 50) or source["sample_interval_ms"] > 2000):
             raise ValueError("Invalid stream source timing")
         distances = source.get("distances_m")
-        if not isinstance(distances, list) or not all(_number(distance) for distance in distances):
+        if (not isinstance(distances, list) or len(distances) > 32
+                or not all(_number(distance) for distance in distances)):
             raise ValueError("Invalid stream source distances")
+        final_due = source["first_reading_ms"] + max(0, len(distances) - 1) * source["sample_interval_ms"]
+        if value["config"]["missing_after_ms"] > 4000 or final_due + value["config"]["missing_after_ms"] > 12000:
+            raise ValueError("Streaming profile exceeds its finite time bound")
     return value
 
 
@@ -218,8 +236,10 @@ class StreamManager:
                 raise
             self._owner = descriptor
 
-    def start(self):
+    def start(self, profile_id="two-sensor"):
         with self._mutex:
+            if profile_id not in PROFILES:
+                raise ValueError("Unknown streaming profile")
             if self._closed or self._owner is None:
                 raise RuntimeError("Streaming manager has no active server ownership")
             if not self.run_lock.acquire(blocking=False):
@@ -235,9 +255,17 @@ class StreamManager:
                 executable = location / "stream_demo"
                 executable.write_bytes(engine_bytes)
                 executable.chmod(0o700)
+                arguments = []
+                profile_file = PROFILES[profile_id]["file"]
+                if profile_file:
+                    profile_bytes = (self.root / profile_file).read_bytes()
+                    if len(profile_bytes) > 65536:
+                        raise ValueError("Streaming profile is too large")
+                    (location / "profile.conf").write_bytes(profile_bytes)
+                    arguments = ["--profile", str(location / "profile.conf")]
                 descriptor_path, diagnostic_path = location / "descriptor.json", location / "descriptor.stderr"
                 with descriptor_path.open("wb") as output, diagnostic_path.open("wb") as diagnostic:
-                    result = subprocess.run([str(executable), "--describe"], cwd=self.root,
+                    result = subprocess.run([str(executable), "--describe", *arguments], cwd=self.root,
                                             stdout=output, stderr=diagnostic, timeout=2)
                 if result.returncode:
                     raise RuntimeError("Streaming engine descriptor failed: " + self._diagnostic(diagnostic_path))
@@ -245,10 +273,10 @@ class StreamManager:
                     descriptor_bytes = output.read(MAX_DESCRIPTOR_BYTES + 1)
                 if len(descriptor_bytes) > MAX_DESCRIPTOR_BYTES:
                     raise ValueError("Streaming engine descriptor is too large")
-                descriptor = _descriptor(descriptor_bytes)
+                descriptor = _descriptor(descriptor_bytes, profile_id)
                 run_id = uuid.uuid4().hex
                 metadata = {
-                    "id": run_id, "scenario_id": "stream-two-sensor", "title": "Two-sensor stream",
+                    "id": run_id, "scenario_id": "stream-" + profile_id, "title": PROFILES[profile_id]["title"],
                     "created_at": datetime.now(timezone.utc).isoformat(timespec="milliseconds"),
                     "duration_ms": 0, "event_count": 0, "alert_count": 0,
                     "config": descriptor["config"], "sensors": descriptor["sensors"],
@@ -263,7 +291,7 @@ class StreamManager:
                 self._stop = threading.Event()
                 self._active_id = run_id
                 self._thread = threading.Thread(target=self._worker,
-                                                args=(run_id, directory, descriptor),
+                                                args=(run_id, directory, descriptor, arguments),
                                                 name="sentry-stream-" + run_id, daemon=True)
                 self._thread.start()
                 return snapshot
@@ -337,7 +365,7 @@ class StreamManager:
                 cls._signal(process, signal.SIGKILL)
         process.wait()
 
-    def _worker(self, run_id, directory, descriptor):
+    def _worker(self, run_id, directory, descriptor, profile_arguments):
         location = Path(directory.name)
         diagnostic_path = location / "stream.stderr"
         reader = _EventReader(location / "events.csv", self.store, run_id, self.parse_events,
@@ -351,7 +379,7 @@ class StreamManager:
                         status = "stopped"
                     else:
                         process = subprocess.Popen(
-                            [str(location / "stream_demo"), "--events", str(reader.path)],
+                            [str(location / "stream_demo"), "--events", str(reader.path), *profile_arguments],
                             cwd=self.root, stdout=subprocess.DEVNULL, stderr=diagnostic,
                             start_new_session=True)
                         self._process = process
