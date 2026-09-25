@@ -46,6 +46,7 @@ The executable is `./build/sentry`. `--config` and `--events` work with either `
 | `make stream-demo` | Two simulated sources on a shared elapsed clock, followed by silence observation |
 | `make lw20-mock` | Virtual LW20/C ASCII reply fragments, parser faults, and monitor transitions |
 | `make lw20-report` | Ground-truth comparison for the bundled virtual LW20/C run |
+| `make build/lw20_live` | Build the standalone POSIX LW20/C serial trial runner |
 | `make dashboard` | Build both executables and start the local HTTP service |
 
 With no arguments, the CLI accepts distance values from standard input. This count-based mode accepts 0.02–4.0 m, treats values below 1.0 m as nearby, and starts an alert after three consecutive valid nearby readings. Displayed timestamps advance by synthetic 100 ms steps. Nonnumeric input, including `q`, ends the loop.
@@ -105,6 +106,14 @@ Each noncomment row is `timestamp_ms HEX_BYTES`, `TICK timestamp_ms`, or `DISCON
 The bundled fixture exercises missing input at 1000 ms, recovery at 1200 ms, alert start at 1400 ms, alert clearance at 1700 ms, a lost-signal error at 1900 ms, and another missing transition at 3000 ms. Two broken/incomplete replies are reported separately from engine events. A virtual one-minute 20 Hz continuity check with a dropout is part of the C++ test runner; it executes immediately and does not measure wall-clock latency.
 
 The dashboard's **LW20/C protocol mock** recorded scenario snapshots the same fixture and C++ executable, stores the fixture hash, registers `lw20` from session time 0, and saves the resulting events for playback/export. It executes virtual time immediately; it is not a live sensor session.
+
+### LW20/C serial trial runner
+
+Build with `make build/lw20_live`, then run `./build/lw20_live --port DEVICE [--config FILE] [--duration-ms N] [--events NEW_CSV]`. The default duration is 30,000 ms; `N` must be 1–3,600,000 ms. `data/lw20_live.conf` is an example trial configuration with numeric acceptance through 100 m and a 5 m software zone. Identify the actual macOS `/dev/cu.*` or Linux `/dev/tty*` device path and choose a new CSV path under `build/`. The program does not configure sensor settings beyond querying distance, and it does not calibrate the sensor.
+
+The runner opens a POSIX TTY at the manufacturer's default 115200 baud, 8 data bits, no parity, 1 stop bit, and no flow control. It sends `?LDF\r\n` every 100 ms. LightWare documents that the first command after power-up selects UART mode and receives no response, so the runner continues querying and relies on the monitor's startup-silence timeout. Each complete `ldf,0:<meters>\r\n` reply is stamped when received using elapsed integer milliseconds from one `steady_clock` origin. A 20 ms poll periodically advances the monitor even when no bytes arrive. Transport loss closes the port, discards any partial reply, and retries the same path every 250 ms. Reopening does not create a measurement or reset the monitor's clock. The serial path must be a TTY; a renamed device path must be supplied in a new run. A read chunk with multiple replies retains only the latest at that chunk's receipt time.
+
+`--events` creates a new replay-schema CSV with exclusive creation, refusing existing files and symlinks. Invalid arguments, configuration, or initial port access fail before file creation. During a run, malformed replies do not refresh health; the manufacturer's `-1` and `230` lost-signal values become invalid measurements. `SIGINT`/`SIGTERM` close the log and return 130/143; normal duration completion returns 0. A log write or close error returns 1 and may leave a partial file. A successful close is not a durability guarantee. This command has been exercised with pseudo-terminals, not with an actual LW20/C, USB adapter, or outdoor target. Its CSV is not ingested into dashboard history.
 
 `make lw20-report` runs this fixture in a temporary directory and compares its event CSV with `data/lw20_mock_truth.csv`, which labels one target interval `[1200,1700)` ms. It reports one matched interval and a 200 ms alert delay. For another saved event CSV and an independently labeled truth file, use:
 
@@ -260,7 +269,7 @@ Unregistered IDs remain automatically discoverable using the `Monitor` construct
 
 ## Event CSV
 
-Both `sentry --replay FILE --events NEW_CSV` and `stream_demo --events NEW_CSV` write a header and one row per event, including routine observations. They share the C++ `writeEventHeader()` and `writeEventCsv()` serializers. Existing files are refused to avoid overwriting an earlier run. Store generated logs under `build/`.
+Replay, simulated streaming, and LW20/C serial trial event logs write a header and one row per event, including routine observations. They share the C++ `writeEventHeader()` and `writeEventCsv()` serializers. Existing files are refused to avoid overwriting an earlier run. Store generated logs under `build/`.
 
 Columns: `timestamp_ms`, `sensor_id`, `event`, `distance_m`, `validity`, `health`, `zone`, `alert_active`, `near_duration_ms`, `message`.
 

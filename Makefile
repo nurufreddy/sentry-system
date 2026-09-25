@@ -10,13 +10,14 @@ build/sentry: $(SOURCES) $(HEADERS) Makefile
 	mkdir -p build
 	$(CXX) $(CXXFLAGS) $(SOURCES) -o $@
 
-test: build/sentry build/stream_demo
+test: build/sentry build/stream_demo build/lw20_live
 	./build/sentry --test
 	python3 tests/test_cli.py ./build/sentry
 	python3 tests/test_stream_cli.py ./build/stream_demo
 	python3 -m unittest discover -s tests -p test_server.py
 	python3 -m unittest discover -s tests -p test_stream_server.py
 	python3 -m unittest discover -s tests -p test_trial_report.py
+	python3 tests/test_lw20_live.py ./build/lw20_live
 
 replay: build/sentry
 	./build/sentry --replay data/timestamped_replay.txt
@@ -40,6 +41,10 @@ recovery-replay: build/sentry
 build/stream_demo: cpp/stream_demo.cpp cpp/stream_profile.cpp cpp/simulated_sensor.cpp cpp/detector.cpp cpp/monitor.cpp cpp/replay.cpp $(HEADERS) Makefile
 	mkdir -p build
 	$(CXX) $(CXXFLAGS) -pthread cpp/stream_demo.cpp cpp/stream_profile.cpp cpp/simulated_sensor.cpp cpp/detector.cpp cpp/monitor.cpp cpp/replay.cpp -o $@
+
+build/lw20_live: cpp/lw20_live.cpp cpp/lw20_ascii.cpp cpp/detector.cpp cpp/monitor.cpp cpp/replay.cpp $(HEADERS) Makefile
+	mkdir -p build
+	$(CXX) $(CXXFLAGS) cpp/lw20_live.cpp cpp/lw20_ascii.cpp cpp/detector.cpp cpp/monitor.cpp cpp/replay.cpp -o $@
 
 stream-demo: build/stream_demo
 	./build/stream_demo
