@@ -113,9 +113,21 @@ Build with `make build/lw20_live`, then run `./build/lw20_live --port DEVICE [--
 
 The runner opens a POSIX TTY at the manufacturer's default 115200 baud, 8 data bits, no parity, 1 stop bit, and no flow control. It sends `?LDF\r\n` every 100 ms. LightWare documents that the first command after power-up selects UART mode and receives no response, so the runner continues querying and relies on the monitor's startup-silence timeout. Each complete `ldf,0:<meters>\r\n` reply is stamped when received using elapsed integer milliseconds from one `steady_clock` origin. A 20 ms poll periodically advances the monitor even when no bytes arrive. Transport loss closes the port, discards any partial reply, and retries the same path every 250 ms. Reopening does not create a measurement or reset the monitor's clock. The serial path must be a TTY; a renamed device path must be supplied in a new run. A read chunk with multiple replies retains only the latest at that chunk's receipt time.
 
-`--events` creates a new replay-schema CSV with exclusive creation, refusing existing files and symlinks. Invalid arguments, configuration, or initial port access fail before file creation. During a run, malformed replies do not refresh health; the manufacturer's `-1` and `230` lost-signal values become invalid measurements. `SIGINT`/`SIGTERM` close the log and return 130/143; normal duration completion returns 0. A log write or close error returns 1 and may leave a partial file. A successful close is not a durability guarantee. This command has been exercised with pseudo-terminals, not with an actual LW20/C, USB adapter, or outdoor target. Its CSV is not ingested into dashboard history.
+`--events` creates a new replay-schema CSV with exclusive creation, refusing existing files and symlinks. Invalid arguments, configuration, or initial port access fail before file creation. During a run, malformed replies do not refresh health; the manufacturer's `-1` and `230` lost-signal values become invalid measurements. `SIGINT`/`SIGTERM` close the log and return 130/143; normal duration completion returns 0. A log write or close error returns 1 and may leave a partial file. A successful close is not a durability guarantee. This command has been exercised with pseudo-terminals, not with an actual LW20/C, USB adapter, or outdoor target. Import its saved CSV and the matching complete configuration through the dashboard's Import trial form.
 
-`make lw20-report` runs this fixture in a temporary directory and compares its event CSV with `data/lw20_mock_truth.csv`, which labels one target interval `[1200,1700)` ms. It reports one matched interval and a 200 ms alert delay. For another saved event CSV and an independently labeled truth file, use:
+### Trial CSV import
+
+The Import a recorded session form uploads saved events and their declared settings. Supply a title (1–80 characters), select Simulated input or Physical device trial (user declared), choose the event CSV and the complete monitor `.conf` used to record it, and optionally add notes (up to 2000 characters). All six configuration keys must appear exactly once; the importer does not guess omitted defaults. `data/lw20_mock.conf` supplies the mock's full defaults, and `data/lw20_live.conf` supplies the example physical-trial settings. Use the same file when recording and importing.
+
+Imports currently accept the single sensor ID `lw20`, the exact event columns below, and ordered nonnegative session timestamps through 86,400,000 ms (24 hours). Equal timestamps are allowed for recovery/measurement event pairs. Limits are 8 MiB of UTF-8 CSV, 40,000 event rows, 4096 bytes of configuration, and 256 characters per event message. The final CSV record must end in a newline; LF and CRLF are supported. Header-only files create an empty session with unknown sensor state and duration zero. Malformed CSV, incomplete rows, unknown fields, invalid enums/booleans/numbers, inconsistent event fields, and invalid monitor settings are rejected before any history is written. Finite valid measurements must agree with the supplied range and zone; legitimate non-finite fault records retain their raw value for export. This checks schema and per-row consistency, not proof of the event sequence or original hardware behavior.
+
+Successful imports save ordered events, effective settings, original configuration text, notes, and CSV/configuration SHA-256 hashes together in one database transaction. They reopen through the existing playback, charts, filters, and CSV export. The label **Physical trial · user declared** records the importer's statement; the service cannot independently establish the source or actual recording settings. `created_at` is the import time, and `duration_ms` is the last saved event timestamp, not necessarily the full trial duration. `engine_hash` is empty because the original executable is unknown. Exports preserve parsed field values but may normalize CSV quoting and line endings, so their byte hash can differ from the upload hash.
+
+Large sessions retain every imported event. At each playback position, the dashboard renders the latest 1,000 matching chart events and latest 500 matching table rows, with notices when those limits apply. Move playback earlier to review older observations; CSV export includes the entire session.
+
+### Trial report
+
+`make lw20-report` runs the LW20 protocol mock fixture in a temporary directory and compares its event CSV with `data/lw20_mock_truth.csv`, which labels one target interval `[1200,1700)` ms. It reports one matched interval and a 200 ms alert delay. For another saved event CSV and an independently labeled truth file, use:
 
 ```bash
 python3 python/trial_report.py --events build/NEW.csv --truth data/lw20_mock_truth.csv --sensor lw20
@@ -275,7 +287,7 @@ Columns: `timestamp_ms`, `sensor_id`, `event`, `distance_m`, `validity`, `health
 
 Events include `CHECKING`, `ALERT_STARTED`, `INSIDE`, `OUTSIDE`, `ALERT_CLEARED`, `SENSOR_ERROR`, `SENSOR_MISSING`, `SENSOR_RECOVERED`, and `INPUT_REJECTED`. Timeout rows have no distance; rejected readings retain their supplied timestamps for diagnosis. Non-finite distances are written as textual `nan`/`inf` values with `NON_FINITE` validity. Recovery and its resulting zone/alert transition may appear as two events at the same time.
 
-The service incrementally reads this schema from the streaming child it owns. Standalone CSV import is not supported. A standalone CSV contains events, not the full session configuration and provenance metadata stored for service-managed sessions.
+The service incrementally reads this schema from the streaming child it owns. Standalone LW20 CSV import is supported through Import trial with an accompanying complete configuration and declared source. Other standalone sensor logs are not yet supported. A CSV by itself contains events, not the full session configuration and provenance metadata stored for service-managed sessions.
 
 ## Dashboard and local history
 
@@ -328,7 +340,8 @@ The dashboard uses the following endpoints on the same local server:
 | --- | --- |
 | `GET /api/health` | Replay-engine `status` (`ready` or `engine_missing`), boolean `stream_engine_available`, and `mode: "simulation"` |
 | `GET /api/scenarios` | Available scenario IDs, descriptions, defaults, and expected sensor definitions |
-| `POST /api/runs` | Execute a scenario and save a session; JSON body with `scenario_id` set to `proximity`, `long-range`, `registered`, or `recovery` |
+| `POST /api/runs` | Execute a scenario and save a session; JSON body with `scenario_id` set to `proximity`, `long-range`, `registered`, `recovery`, or `lw20-mock` |
+| `POST /api/trials` | Validate and save one LW20 trial upload; return `201` with the saved session and ordered events |
 | `GET /api/stream-profiles` | Available streaming profile IDs, titles, and descriptions |
 | `POST /api/streams` | Start a simulation; JSON body `{}` for the default or `{"profile_id":"fault-recovery"}`; return `202` with the initial session |
 | `GET /api/streams/active` | `{ "run": <session or null> }` for the stream currently owned by this server |
@@ -338,6 +351,8 @@ The dashboard uses the following endpoints on the same local server:
 | `GET /api/runs/{id}/events.csv` | Download all committed events; for a running stream this is the current saved prefix |
 
 Replay creation returns `201` on success. Replay and stream creation return `409` while either execution type holds the shared run lock. Stream start and stop are asynchronous; poll the session endpoint until `status` is terminal. Repeating stop for a terminal stream returns its unchanged result. An unknown stream ID returns `404`; attempting to stop a replay returns `409`. Stream POST requests accept `{}` or one known `profile_id`; other fields and IDs return `400`, and a non-JSON content type returns `415`. Startup errors return `500`; failures after a stream is created are recorded on that session.
+
+Trial import accepts a JSON object with exactly `title`, `source_type`, `notes`, `config_text`, and `events_csv`. All values are strings; `source_type` is `simulation` or `physical_trial`, and notes may be empty. The HTTP JSON body limit is 12 MiB for this endpoint; existing execution endpoints retain their 4096-byte limit. Invalid uploads return `400`, unsupported content types return `415`, and the shared run lock returns `409` while another session is active. Imports do not execute commands or accept filesystem paths. Source/config labels are user supplied, so importing does not substitute the installed engine's hash. Saved runs have `kind: "trial_import"`, `status: "completed"` (import finished), and `trial: {source_type, notes, config_text, config_hash}`. The existing list, detail and export endpoints serve imports alongside previous sessions.
 
 Scenario IDs are restricted to the supplied examples; the API does not accept arbitrary paths, commands, or stream configuration. Non-finite measurements use JSON `null` for `distance_m` while `distance_raw` retains their original CSV text for export.
 

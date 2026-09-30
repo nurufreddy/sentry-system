@@ -11,12 +11,13 @@ Sentry currently provides a local simulation platform for distance-based monitor
 - An LW20/C ASCII reply mock with fragmented/corrupt input, simulated disconnects, lost-signal normalization, and a virtual one-minute continuity check.
 - A POSIX LW20/C serial trial runner that sends the documented query, timestamps replies with a monotonic clock, retries a disconnected port, and saves standalone CSV history; verified with a pseudo-terminal only.
 - A ground-truth report that matches alert starts to labeled intervals in session milliseconds.
+- Validated LW20 CSV import into dashboard history, with supplied monitor configuration, source labels, notes, and content hashes.
 - Replay and streaming CSV event export, including refusal to overwrite existing logs and failure reporting for streaming log creation and output.
 - Service-owned streaming sessions with start/stop controls, ordered incremental persistence, completion/failure states, and interrupted-session recovery.
 - A local Python API, SQLite session history, live simulated events, and browser playback with distance charts and event filters.
 - Automated engine, CLI, and service checks, plus a repository CI workflow.
 
-The browser can select a finite simulation, follow its persisted events, stop it early, and reopen the saved result. Recorded replay sessions and the LW20/C protocol mock are available from the dashboard. The serial runner currently runs from the CLI and creates a standalone CSV. Dashboard import of that CSV, physical-device validation, object recognition, tracking, fusion, and connected stations are not yet implemented.
+The browser can select a finite simulation, follow its persisted events, stop it early, and reopen the saved result. Recorded replay sessions and the LW20/C protocol mock are available from the dashboard. The serial runner runs from the CLI and creates a standalone CSV that can be imported with its complete configuration and notes. Imported physical-trial labels are user declared. Physical-device validation, live hardware controls in the dashboard, object recognition, tracking, fusion, and connected stations are not yet implemented.
 
 ## Completed integration milestone
 
@@ -41,7 +42,7 @@ Define the first measurement use case and select a device against it. Required i
 Completion criteria:
 
 - Verify the serial runner and decoder with actual LW20/C firmware, cabling, power, and known distances. The pseudo-terminal checks establish software behavior only.
-- Pass real measurements through the existing monitor and persisted dashboard history; the serial runner currently saves a standalone CSV.
+- Collect real measurements through the serial runner and import the saved events into dashboard history with the actual configuration and trial notes.
 - Exercise disconnect/reconnect behavior and distinguish invalid measurements from absent readings.
 - Record controlled trials with a reference measurement and documented conditions.
 

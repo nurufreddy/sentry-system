@@ -89,6 +89,10 @@ The standalone `lw20_live` runner opens a POSIX TTY at 115200 8N1, sends `?LDF` 
 
 ## Persistence and provenance
 
+LW20 trial import accepts event CSV text, a complete six-setting monitor configuration, a title, a declared source, and notes. The entire payload is validated before one SQLite transaction writes the metadata and ordered events. The nullable `trial_json` column is added without deleting existing sessions; replay and streaming metadata retain their old shape. Importing does not run a detector or recreate measurements. The dashboard displays the saved event history using the existing playback and export paths.
+
+Imported runs keep hashes of the exact submitted CSV and configuration text, the original configuration text, and trial notes. Their `engine_hash` is empty because the producing executable is unknown; the installed executable is not substituted. The source label is a user declaration, including for physical trials. These hashes identify submitted content, not hardware origin, calibration, accuracy, or trustworthy labeling. Event CSV exports preserve parsed field values but may normalize quoting and line endings. A run's import time and final event timestamp do not establish the wall-clock time or full duration of the original trial.
+
 Standalone streaming logs are created exclusively at a new path before monitoring begins. The CSV records engine events from both reading processing and clock checks in their emitted order; terminal progress messages are excluded. Creation, write, and close failures stop the run with a failure status. A partial file may remain after an I/O failure, and power-loss durability is not guaranteed. These files contain event history only, without the configuration and provenance metadata of a service-managed session.
 
 For each requested replay, the service copies the replay input, optional configuration and sensor registry, and executable into a temporary directory. It runs that executable against those inputs and accepts only successful replays with the expected event schema.

@@ -4,7 +4,7 @@ const state = {scenarios: [], streamProfiles: [], selectedProfile: 'two-sensor',
   selectedScenario: 'long-range', sensorFilter: 'all', eventFilter: 'all', lastFrame: 0, loadVersion: 0,
   connected: false, engineReady: false, streamReady: false, refreshing: false, stopping: false, stopRequestedId: null,
   activeStream: null, lastStream: null, liveVersion: 0, pollTimer: null, pollInFlight: false,
-  streamActionError: '', streamPollError: ''};
+  streamActionError: '', streamPollError: '', importing: false, lastRender: 0};
 const colors = ['#bce88b', '#82c7d2', '#d6ace9', '#f1c17a'];
 const escapeHtml = (value) => String(value).replace(/[&<>"']/g, (char) => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[char]));
 const seconds = (ms) => (ms / 1000).toFixed(2) + ' s';
@@ -20,6 +20,8 @@ function streamError(message = '', source = 'action') {
 }
 const isRunning = (run) => run?.kind === 'stream' && run.status === 'running';
 const runStatus = (run) => run.status || 'completed';
+const isTrial = (run) => run?.kind === 'trial_import';
+const trialSource = (run) => run.trial?.source_type === 'physical_trial' ? 'Physical trial · user declared' : 'Imported simulation';
 const latestEventTime = (run) => run.events.reduce((time, event) => Math.max(time, event.timestamp_ms), 0);
 function renderControls() {
   const active = isRunning(state.activeStream);
@@ -29,6 +31,9 @@ function renderControls() {
   $('run').disabled = unavailable || active || !state.engineReady;
   $('start-stream').disabled = unavailable || active || !state.streamReady;
   $('stream-profile').disabled = unavailable || active || !state.streamReady;
+  $('trial-fields').disabled = unavailable || active || state.stopping;
+  $('import-trial').textContent = state.importing ? 'Importing…' : 'Import recording';
+  $('import-availability').textContent = active ? 'Import becomes available when the active simulation ends.' : !state.connected ? 'Waiting for the local service…' : 'The complete recording is checked before it is saved.';
   $('stop-stream').disabled = !active || stopping || !state.connected;
   $('stop-stream').textContent = stopping ? 'Stopping…' : 'Stop simulation';
   $('open-stream').hidden = !active || state.activeStream.id === state.run?.id;
@@ -89,7 +94,8 @@ function renderSessions() {
   $('sessions').innerHTML = state.runs.length ? state.runs.map((run) => {
     const when = new Date(run.created_at).toLocaleString([], {month:'short',day:'numeric',hour:'2-digit',minute:'2-digit',second:'2-digit'});
     const status = run.kind === 'stream' ? ` · ${runStatus(run).toUpperCase()}` : '';
-    return `<button class="session-button ${run.id === state.run?.id ? 'selected' : ''}" data-run="${run.id}" aria-label="Open ${escapeHtml(run.title)} session ${run.id.slice(0,6)}${escapeHtml(status)}"><span class="session-marker">${isRunning(run) ? '●' : '◷'}</span><span>${escapeHtml(run.title)}<small>${escapeHtml(when)} · ${run.id.slice(0,6)}${escapeHtml(status)}</small></span></button>`;
+    const source = isTrial(run) ? `<small class="session-source">${trialSource(run)}</small>` : '';
+    return `<button class="session-button ${run.id === state.run?.id ? 'selected' : ''}" data-run="${run.id}" aria-label="Open ${escapeHtml(run.title)} session ${run.id.slice(0,6)}${escapeHtml(status)}"><span class="session-marker">${isRunning(run) ? '●' : '◷'}</span><span>${escapeHtml(run.title)}${source}<small>${escapeHtml(when)} · ${run.id.slice(0,6)}${escapeHtml(status)}</small></span></button>`;
   }).join('') : '<p class="muted">No sessions yet. Run a scenario to save your first one.</p>';
   $('sessions').querySelectorAll('button').forEach((button) => button.addEventListener('click', () => loadRun(button.dataset.run)));
 }
@@ -171,7 +177,7 @@ function renderChart() {
     svg += `<rect x="${left}" y="${zoneY}" width="${innerWidth}" height="${top + innerHeight - zoneY}" fill="#bce88b09"/>`;
   }
   for (let index = 0; index <= 4; index++) {
-    const value = maxDistance * index / 4;
+    const value = maxDistance * (index / 4);
     const ypos = y(value), xpos = left + innerWidth * index / 4;
     svg += `<line x1="${left}" x2="${width-right}" y1="${ypos}" y2="${ypos}" stroke="#29383f" stroke-dasharray="2 5"/><text x="${left-12}" y="${ypos+3}" fill="#8298a3" font-size="9" font-family="monospace" text-anchor="end">${maxDistance >= 1000 ? (value/1000).toFixed(1)+'k' : value.toFixed(1)}</text><line x1="${xpos}" x2="${xpos}" y1="${top}" y2="${top+innerHeight}" stroke="#233138"/><text x="${xpos}" y="${height-8}" fill="#8298a3" font-size="9" font-family="monospace" text-anchor="middle">${(duration*index/4000).toFixed(2)}s</text>`;
   }
@@ -181,12 +187,16 @@ function renderChart() {
     svg += `<line class="zone-boundary" x1="${left}" x2="${width-right}" y1="${zoneY}" y2="${zoneY}" stroke="${color}" opacity=".5" stroke-dasharray="5 5"><title>${escapeHtml(zoneIds.join(', '))} boundary: ${distance(zone)}</title></line><text x="${width-right-5}" y="${zoneY-7}" fill="${color}" font-size="8" font-family="monospace" text-anchor="end">ZONE ${distance(zone)}</text>`;
   }
   svg += `<text x="${left}" y="10" fill="#8298a3" font-size="8" font-family="monospace">DISTANCE / m</text>`;
+  const chartEvents = state.run.events.filter((event) => event.timestamp_ms <= state.cursor && ids.includes(event.sensor_id) && !['INPUT_REJECTED','SENSOR_RECOVERED'].includes(event.event));
+  const visibleChartEvents = chartEvents.slice(-1000);
+  $('chart-window').hidden = chartEvents.length <= 1000;
+  $('chart-window').textContent = `Chart shows the latest 1,000 of ${chartEvents.length.toLocaleString()} matching events at this position. Earlier events remain available in playback and CSV export.`;
   let sampleCount = 0;
   ids.forEach((id) => {
     const color = colors[allIds.indexOf(id) % colors.length];
     let previous = null;
-    for (const event of state.run.events) {
-      if (event.sensor_id !== id || event.timestamp_ms > state.cursor || ['INPUT_REJECTED','SENSOR_RECOVERED'].includes(event.event)) continue;
+    for (const event of visibleChartEvents) {
+      if (event.sensor_id !== id) continue;
       if (event.validity !== 'VALID' || event.distance_m == null) { previous = null; continue; }
       const xpos = x(event.timestamp_ms), ypos = y(event.distance_m);
       if (previous && event.timestamp_ms - previous.timestamp_ms <= sensorConfig(id).max_sample_gap_ms) {
@@ -208,7 +218,9 @@ function renderEvents() {
     (state.sensorFilter === 'all' || event.sensor_id === state.sensorFilter) &&
     (state.eventFilter === 'all' || (state.eventFilter === 'alerts' ? ['ALERT_STARTED','ALERT_CLEARED'].includes(event.event) : ['SENSOR_ERROR','SENSOR_MISSING','SENSOR_RECOVERED'].includes(event.event))));
   $('event-count').textContent = events.length;
-  $('events').innerHTML = events.length ? [...events].reverse().map((event) => `<tr><td>${seconds(event.timestamp_ms)}</td><td>${escapeHtml(event.sensor_id)}</td><td><span class="event-tag ${eventClass(event.event)}">${eventLabel(event.event)}</span></td><td>${distance(event.distance_m)}</td><td class="${event.alert_active ? 'alert-on' : 'alert-off'}">${event.alert_active ? 'ACTIVE' : 'CLEAR'}</td><td>${escapeHtml(event.message)}</td></tr>`).join('') : '<tr><td colspan="6" class="empty-table">No matching events at this playback position.</td></tr>';
+  $('event-window').hidden = events.length <= 500;
+  $('event-window').textContent = `Showing the latest 500 of ${events.length.toLocaleString()} matching events at this position. CSV export includes the complete session.`;
+  $('events').innerHTML = events.length ? events.slice(-500).reverse().map((event) => `<tr><td>${seconds(event.timestamp_ms)}</td><td>${escapeHtml(event.sensor_id)}</td><td><span class="event-tag ${eventClass(event.event)}">${eventLabel(event.event)}</span></td><td>${distance(event.distance_m)}</td><td class="${event.alert_active ? 'alert-on' : 'alert-off'}">${event.alert_active ? 'ACTIVE' : 'CLEAR'}</td><td>${escapeHtml(event.message)}</td></tr>`).join('') : '<tr><td colspan="6" class="empty-table">No matching events at this playback position.</td></tr>';
 }
 function render() {
   if (!state.run) return;
@@ -226,11 +238,11 @@ function render() {
   $('clock').textContent = seconds(state.cursor);
   $('duration').textContent = ' / ' + seconds(state.run.duration_ms);
   $('playback-state').textContent = live ? 'LIVE SIMULATION · SAVED EVENTS' : state.playing ? 'PLAYING RECORDED SESSION' : state.cursor >= state.run.duration_ms ? 'END OF SAVED EVENTS' : 'PAUSED · RECORDED STATE';
-  $('simulation-label').textContent = live ? 'LIVE SIMULATION' : 'SIMULATION';
+  $('simulation-label').textContent = isTrial(state.run) ? trialSource(state.run).toUpperCase() : live ? 'LIVE SIMULATION' : 'SIMULATION';
   $('sensor-caption').textContent = live ? 'State at latest saved event' : 'Recorded state at playback position';
-  $('session-status').hidden = state.run.kind !== 'stream';
+  $('session-status').hidden = state.run.kind !== 'stream' && !isTrial(state.run);
   $('session-status').classList.toggle('failed', status === 'failed');
-  $('session-status').textContent = live ? 'Live simulation is running. Following saved sensor events; playback becomes available when the session ends.' : `Simulation ${status}. ${state.run.error || 'Saved events are available for playback and CSV export.'}`;
+  $('session-status').textContent = isTrial(state.run) ? `${trialSource(state.run)}. Reviewing uploaded events with the supplied monitor settings.` : live ? 'Live simulation is running. Following saved sensor events; playback becomes available when the session ends.' : `Simulation ${status}. ${state.run.error || 'Saved events are available for playback and CSV export.'}`;
   $('timeline').disabled = live || state.run.duration_ms === 0;
   $('timeline').max = state.run.duration_ms || 1;
   $('play').disabled = live || state.run.duration_ms === 0;
@@ -246,6 +258,15 @@ function render() {
 }
 function selectRun(run, autoplay = false) {
   state.run = run;
+  $('trial-details').hidden = !isTrial(run);
+  if (isTrial(run)) {
+    $('trial-title').textContent = run.title;
+    $('trial-source').textContent = trialSource(run) + (run.trial?.source_type === 'physical_trial' ? '. The uploader declared physical input; this import does not verify the device or field performance.' : '. This recording contains simulated input.');
+    $('trial-notes').textContent = run.trial?.notes || 'No trial notes supplied.';
+    $('trial-config').textContent = run.trial?.config_text || '';
+    $('trial-csv-hash').textContent = run.source_hash || 'Unavailable';
+    $('trial-config-hash').textContent = run.trial?.config_hash || 'Unavailable';
+  }
   if (run.kind === 'stream' && state.streamProfiles.some((item) => item.id === run.profile)) {
     state.selectedProfile = run.profile;
     renderStreamProfiles();
@@ -399,6 +420,48 @@ $('run').addEventListener('click', async () => {
   } catch (reason) { error(reason.message); }
   finally { state.busy = false; $('run').innerHTML = 'Run scenario <span>↗</span>'; renderControls(); schedulePoll(0); }
 });
+$('trial-form').addEventListener('submit', async (event) => {
+  event.preventDefault();
+  if (state.busy || state.refreshing || state.stopping || isRunning(state.activeStream) || !state.connected) return;
+  if (!$('trial-form').reportValidity()) return;
+  $('import-error').hidden = true;
+  $('import-status').hidden = true;
+  const eventsFile = $('import-events').files[0];
+  const configFile = $('import-config').files[0];
+  const title = $('import-name').value.trim();
+  if (!title || !eventsFile || !configFile || eventsFile.size > 8 * 1024 * 1024 || configFile.size > 4096) {
+    $('import-error').textContent = !title ? 'Enter a session title.' : !eventsFile || !configFile ? 'Choose both the event CSV and its configuration.' : eventsFile.size > 8 * 1024 * 1024 ? 'The event CSV must be at most 8 MiB.' : 'The configuration must be at most 4 KiB.';
+    $('import-error').hidden = false;
+    return;
+  }
+  const source_type = $('import-source').value;
+  const notes = $('import-notes').value;
+  state.busy = true;
+  state.importing = true;
+  ++state.liveVersion;
+  const selection = ++state.loadVersion;
+  state.playing = false;
+  renderControls();
+  try {
+    const [eventsBytes, configBytes] = await Promise.all([eventsFile.arrayBuffer(), configFile.arrayBuffer()]);
+    const decoder = new TextDecoder('utf-8', {fatal:true, ignoreBOM:true});
+    const events_csv = decoder.decode(eventsBytes);
+    const config_text = decoder.decode(configBytes);
+    const run = await api('/api/trials', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({title,source_type,notes,config_text,events_csv})});
+    rememberRun(run);
+    if (selection === state.loadVersion) selectRun(run);
+    $('trial-form').reset();
+    $('import-status').textContent = `Saved “${run.title}” with ${run.event_count.toLocaleString()} events. Select it in session history to review it again.`;
+    $('import-status').hidden = false;
+  } catch (reason) {
+    $('import-error').textContent = `Could not import the recording. ${reason.message}`;
+    $('import-error').hidden = false;
+  } finally {
+    state.busy = false;
+    state.importing = false;
+    renderControls(); schedulePoll(0);
+  }
+});
 $('start-stream').addEventListener('click', async () => {
   if (state.busy || state.refreshing || isRunning(state.activeStream) || !state.connected) return;
   state.busy = true;
@@ -457,7 +520,9 @@ function frame(now) {
     if (state.lastFrame) {
       state.cursor = Math.min(state.run.duration_ms, state.cursor + Math.min(now-state.lastFrame,250) * Number($('speed').value));
       if (state.cursor >= state.run.duration_ms) state.playing = false;
-      render();
+      if (!isTrial(state.run) || now - state.lastRender >= 100 || !state.playing) {
+        render(); state.lastRender = now;
+      }
     }
     state.lastFrame = now;
   } else state.lastFrame = 0;

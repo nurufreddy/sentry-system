@@ -24,6 +24,7 @@ from urllib.parse import urlsplit
 import uuid
 
 from sentry_stream import PROFILES, StreamBusy, StreamManager, StreamNotFound
+from sentry_trial import MAX_REQUEST_BYTES, validate_trial
 
 ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_CONFIG = {
@@ -168,7 +169,7 @@ class Store:
                     event_count INTEGER NOT NULL, alert_count INTEGER NOT NULL,
                     config_json TEXT NOT NULL, source_hash TEXT NOT NULL,
                     engine_hash TEXT NOT NULL, sensors_json TEXT NOT NULL DEFAULT '[]',
-                    registry_hash TEXT, stream_json TEXT
+                    registry_hash TEXT, stream_json TEXT, trial_json TEXT
                 );
                 CREATE TABLE IF NOT EXISTS events (
                     run_id TEXT NOT NULL REFERENCES runs(id), seq INTEGER NOT NULL,
@@ -183,6 +184,8 @@ class Store:
                 connection.execute("ALTER TABLE runs ADD COLUMN registry_hash TEXT")
             if "stream_json" not in columns:
                 connection.execute("ALTER TABLE runs ADD COLUMN stream_json TEXT")
+            if "trial_json" not in columns:
+                connection.execute("ALTER TABLE runs ADD COLUMN trial_json TEXT")
             connection.commit()
         finally:
             connection.close()
@@ -201,6 +204,9 @@ class Store:
         stream = result.pop("stream_json")
         if stream is not None:
             result.update(json.loads(stream))
+        trial = result.pop("trial_json")
+        if trial is not None:
+            result.update(json.loads(trial))
         return result
 
     def save(self, metadata, events):
@@ -209,8 +215,8 @@ class Store:
             with connection:
                 connection.execute("""INSERT INTO runs (
                     id, scenario_id, title, created_at, duration_ms, event_count, alert_count,
-                    config_json, source_hash, engine_hash, sensors_json, registry_hash, stream_json
-                ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)""", (
+                    config_json, source_hash, engine_hash, sensors_json, registry_hash, stream_json, trial_json
+                ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)""", (
                     metadata["id"], metadata["scenario_id"], metadata["title"], metadata["created_at"],
                     metadata["duration_ms"], len(events), metadata["alert_count"],
                     json.dumps(metadata["config"]), metadata["source_hash"], metadata["engine_hash"],
@@ -218,6 +224,8 @@ class Store:
                     json.dumps({key: metadata.get(key) for key in (
                         "kind", "status", "error", "ended_at", "sources", "profile"
                     )}, allow_nan=False) if metadata.get("kind") == "stream" else None,
+                    json.dumps({key: metadata[key] for key in ("kind", "status", "trial")},
+                               allow_nan=False) if metadata.get("kind") == "trial_import" else None,
                 ))
                 connection.executemany("INSERT INTO events VALUES (?,?,?)", [
                     (metadata["id"], e["seq"], json.dumps(e, allow_nan=False)) for e in events
@@ -325,6 +333,28 @@ class Application:
 
     def close(self):
         self.streams.close()
+
+    def import_trial(self, body):
+        # Validate the whole upload before opening a write transaction. Source
+        # labels and settings describe the supplied file, not verified hardware.
+        validated = validate_trial(body)
+        events = validated["events"]
+        config = validated["config"]
+        metadata = {
+            "id": uuid.uuid4().hex, "scenario_id": "trial-import", "title": validated["title"],
+            "created_at": datetime.now(timezone.utc).isoformat(timespec="milliseconds"),
+            "kind": "trial_import", "status": "completed", "trial": validated["trial"],
+            "duration_ms": events[-1]["timestamp_ms"] if events else 0,
+            "event_count": len(events),
+            "alert_count": sum(event["event"] == "ALERT_STARTED" for event in events),
+            "config": config,
+            "sensors": [{"sensor_id": "lw20", "registered_at_ms": 0, "config": config}],
+            "registry_hash": None, "source_hash": validated["source_hash"],
+            # The installed engine is unrelated to an externally recorded CSV.
+            "engine_hash": "",
+        }
+        self.store.save(metadata, events)
+        return {**metadata, "events": events}
 
     def run(self, scenario_id):
         scenario = SCENARIOS[scenario_id]
@@ -461,15 +491,37 @@ def create_server(app, port=8765):
                 return self.send_json(403, {"error": "Cross-origin requests are not allowed"})
             path = urlsplit(self.path).path
             stop = re.fullmatch(r"/api/streams/([0-9a-f]{32})/stop", path)
-            if path not in {"/api/runs", "/api/streams"} and not stop:
+            if path not in {"/api/runs", "/api/streams", "/api/trials"} and not stop:
                 return self.send_json(404, {"error": "Not found"})
             if self.headers.get("Content-Type", "").split(";", 1)[0] != "application/json":
                 return self.send_json(415, {"error": "Send application/json"})
             try:
                 length = int(self.headers.get("Content-Length", "0"))
-                if not 0 < length <= 4096:
+                limit = MAX_REQUEST_BYTES if path == "/api/trials" else 4096
+                if not 0 < length <= limit:
                     return self.send_json(400, {"error": "Invalid request size"})
-                body = json.loads(self.rfile.read(length))
+                def unique_fields(pairs):
+                    result = {}
+                    for key, value in pairs:
+                        if key in result:
+                            raise ValueError("Duplicate JSON field")
+                        result[key] = value
+                    return result
+                body = json.loads(self.rfile.read(length),
+                                  object_pairs_hook=unique_fields if path == "/api/trials" else None)
+                if path == "/api/trials":
+                    if not app.run_lock.acquire(blocking=False):
+                        return self.send_json(409, {"error": "Another session is running. Try again shortly."})
+                    try:
+                        result = app.import_trial(body)
+                    except ValueError as error:
+                        return self.send_json(400, {"error": str(error)[:1000]})
+                    except (RuntimeError, OSError, sqlite3.Error) as error:
+                        self.log_error("Trial import failed: %s", error)
+                        return self.send_json(500, {"error": "Could not save the trial; no session was imported"})
+                    finally:
+                        app.run_lock.release()
+                    return self.send_json(201, result)
                 if path != "/api/runs":
                     if not isinstance(body, dict):
                         return self.send_json(400, {"error": "Supply a JSON object"})
@@ -494,7 +546,7 @@ def create_server(app, port=8765):
                 scenario_id = body["scenario_id"]
                 if not isinstance(scenario_id, str) or scenario_id not in SCENARIOS:
                     return self.send_json(400, {"error": "Unknown scenario"})
-            except (ValueError, UnicodeDecodeError):
+            except (ValueError, UnicodeDecodeError, RecursionError):
                 return self.send_json(400, {"error": "Invalid JSON request"})
             if not app.run_lock.acquire(blocking=False):
                 return self.send_json(409, {"error": "Another session is running. Try again shortly."})
@@ -535,7 +587,7 @@ def main():
         parser.error("C++ engine is missing. Run make dashboard.")
     server = create_server(app, args.port)
     print(f"Sentry console: http://127.0.0.1:{server.server_address[1]}", flush=True)
-    print(f"Local simulation history: {args.database}", flush=True)
+    print(f"Local session history: {args.database}", flush=True)
     def request_shutdown(signum, frame):
         raise KeyboardInterrupt
 

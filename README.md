@@ -15,6 +15,7 @@ Sentry maintains independent state for each sensor, detects sustained proximity,
 - **Streaming event logs:** optional CSV output with actual event timestamps and protection against overwriting existing files.
 - **Live simulated sessions:** select, start, and stop finite stream profiles from the dashboard, with ordered persistence, explicit completion/failure states, and recovery of interrupted session history.
 - **Session review:** persistent history, event filters, playback controls, distance charts, and complete-session CSV export.
+- **Trial import:** validate an LW20 event CSV and its complete monitor configuration, save source labels and trial notes, and reopen the recording in the dashboard.
 - **Automated checks:** C++ state-transition and adapter checks, CLI tests, and HTTP/service integration tests.
 
 ## Quick start
@@ -55,6 +56,20 @@ make build/lw20_live
 
 Replace `/dev/cu.usbserial-XXXX` with the actual device path and choose a fresh CSV filename for each trial. The sample configuration accepts 0.2–100 m numeric readings and sets a 5 m monitoring zone; these are software settings, not measured performance. The runner sends `?LDF` every 100 ms and records events using elapsed monotonic milliseconds. It retries a disconnected port at the same path. A valid reply may produce `OUTSIDE` or `CHECKING`; sustained nearby replies can start an alert; no replies for the configured timeout produce `SENSOR_MISSING`. Press Ctrl+C to end early. The CSV is standalone and is not automatically added to dashboard history. See the [reference](docs/REFERENCE.md) for serial behavior and limits.
 
+### Import an LW20 recording
+
+To try the importer without hardware, generate an event recording from the C++ protocol mock:
+
+```bash
+make
+./build/sentry --config data/lw20_mock.conf --lw20-frames data/lw20_mock_frames.txt --events build/lw20-trial-001.csv
+make dashboard
+```
+
+Choose a fresh CSV filename if that path already exists. In the dashboard's **Import a recorded session** form, enter a title, select **Simulated input**, choose `build/lw20-trial-001.csv` and `data/lw20_mock.conf`, add optional notes, and import. The saved session should contain eleven events, including one alert start, recovery, clearance, and missing readings. Reopen it from session history, use playback and filters, or export the CSV.
+
+For a recording made with `lw20_live`, choose its CSV and the exact complete `.conf` used during that run, such as `data/lw20_live.conf`. Select **Physical device trial (user declared)** only for data collected from a physical device. This label and the supplied configuration are user declarations; importing a file does not verify its origin or establish sensor performance. Imports currently support the single sensor ID `lw20`. The dashboard reads saved events and does not generate new detections from them.
+
 ### Streaming simulation
 
 ```bash
@@ -71,7 +86,7 @@ make build/stream_demo
 ./build/stream_demo --events build/stream-events.csv
 ```
 
-Choose a fresh filename for each run; existing paths are refused. The log includes startup silence, recovery, alert transitions, and final Missing events when emitted by the monitor. This command runs independently of the dashboard. To save a stream in session history, start it from the dashboard; importing standalone CSV files is not supported.
+Choose a fresh filename for each run; existing paths are refused. The log includes startup silence, recovery, alert transitions, and final Missing events when emitted by the monitor. This command runs independently of the dashboard. To save a multi-sensor simulation in session history, start it from the dashboard; the trial importer currently accepts only single-sensor LW20 recordings.
 
 ### Replay and export
 

@@ -18,7 +18,7 @@
   <main id="overview">
     <header class="topbar"><div class="breadcrumb">Workspace <span>/</span> <strong>Overview</strong></div><div class="topbar-right"><span id="connection" class="connection">Connecting</span><button id="refresh" class="icon-button" aria-label="Refresh dashboard">↻</button></div></header>
     <div class="page">
-      <div class="page-heading"><div><p class="eyebrow">SENSOR OPERATIONS</p><h1>Monitoring console<span>.</span></h1><p class="subtitle">Observe simulated inputs and review saved sessions.</p></div><span class="simulation-badge"><span class="status-dot"></span><span id="simulation-label">SIMULATION</span></span></div>
+      <div class="page-heading"><div><p class="eyebrow">SENSOR OPERATIONS</p><h1>Monitoring console<span>.</span></h1><p class="subtitle">Run simulations and review recorded sensor trials.</p></div><span class="simulation-badge"><span class="status-dot"></span><span id="simulation-label">SIMULATION</span></span></div>
       <div id="error" class="error-banner" role="alert" hidden></div>
       <div class="metrics" aria-label="Session summary">
         <article class="metric"><span class="metric-title">Known sensors <span>◈</span></span><strong id="metric-sensors">—</strong><span class="metric-foot">Expected or observed by this time</span></article>
@@ -30,8 +30,9 @@
         <section class="panel plot-panel" aria-labelledby="plot-title">
           <div class="panel-heading"><div><p class="eyebrow">OBSERVATIONS</p><h2 id="plot-title">Distance over time</h2></div><div id="legend" class="legend"></div></div>
           <p id="session-status" class="session-status" role="status" hidden></p>
-          <div id="chart" class="chart"><div class="chart-empty"><div class="empty-cross">+</div><h3>Your workspace is ready</h3><p>Start a simulation or run a replay scenario.</p></div></div>
+          <div id="chart" class="chart"><div class="chart-empty"><div class="empty-cross">+</div><h3>Your workspace is ready</h3><p>Run a simulation or import a trial recording.</p></div></div>
           <div class="chart-note"><span id="zone-key" class="zone-key"></span><span id="zone-note">Shaded area is inside the monitoring zone</span><span class="note-right">Distance only · no position data</span></div>
+          <p id="chart-window" class="render-window" hidden></p>
           <div class="playback">
             <button id="play" class="play-button" disabled aria-label="Play replay">▶</button>
             <div class="timeline"><div class="timeline-label"><span id="playback-state">NO SESSION SELECTED</span><span><strong id="clock">0.00 s</strong><span id="duration"> / 0.00 s</span></span></div><input id="timeline" type="range" min="0" max="100" value="0" step="1" disabled aria-label="Replay position"></div>
@@ -58,11 +59,40 @@
           </section>
         </section>
       </div>
+      <section id="trial-details" class="panel trial-details" aria-labelledby="trial-title" hidden>
+        <div class="panel-heading"><div><p class="eyebrow">IMPORTED RECORDING</p><h2 id="trial-title"></h2></div></div>
+        <div class="trial-details-body">
+          <p id="trial-source" class="trial-source"></p>
+          <p id="trial-notes" class="trial-notes"></p>
+          <details class="trial-provenance"><summary>Supplied configuration and file fingerprints</summary><p class="trial-help">These settings were supplied with the import. File fingerprints identify the uploaded content; they do not verify its origin.</p><pre id="trial-config"></pre><dl><dt>CSV SHA-256</dt><dd id="trial-csv-hash"></dd><dt>Configuration SHA-256</dt><dd id="trial-config-hash"></dd></dl></details>
+        </div>
+      </section>
+      <section class="panel trial-import" aria-labelledby="import-title">
+        <div class="panel-heading"><div><p class="eyebrow">TRIAL RECORDINGS</p><h2 id="import-title">Import a recorded session</h2></div><span class="section-icon" aria-hidden="true">↑</span></div>
+        <p class="panel-description">Save an LW20 event CSV with its monitoring settings and trial notes, then review it using the playback controls above.</p>
+        <form id="trial-form">
+          <fieldset id="trial-fields" disabled>
+            <legend class="sr-only">Recording files and details</legend>
+            <div class="trial-form-grid">
+              <div class="trial-field"><label for="import-name">Session title</label><input id="import-name" name="title" type="text" maxlength="80" required placeholder="e.g. LW20 bench trial 01" autocomplete="off"></div>
+              <div class="trial-field"><label for="import-source">Recording source</label><select id="import-source" name="source_type" required aria-describedby="import-source-help"><option value="">Choose the recording source</option><option value="simulation">Simulated input</option><option value="physical_trial">Physical device trial (user declared)</option></select><p id="import-source-help" class="trial-help">Choose how the readings were produced. Physical origin is user declared and has not been independently verified.</p></div>
+              <div class="trial-field"><label for="import-events">Event CSV</label><input id="import-events" name="events_csv" type="file" accept=".csv,text/csv" required aria-describedby="import-events-help"><p id="import-events-help" class="trial-help">The event CSV saved by Sentry · maximum 8 MiB.</p></div>
+              <div class="trial-field"><label for="import-config">Monitor configuration (.conf)</label><input id="import-config" name="config_text" type="file" accept=".conf,.txt,text/plain" required aria-describedby="import-config-help"><p id="import-config-help" class="trial-help">Use the configuration used for this recording. Include all six monitor settings · maximum 4 KiB.</p></div>
+              <div class="trial-field trial-notes-field"><label for="import-notes">Trial notes <span>(optional)</span></label><textarea id="import-notes" name="notes" rows="3" maxlength="2000" placeholder="Measured target distances, conditions, and observations"></textarea></div>
+            </div>
+            <button id="import-trial" type="submit" class="secondary-button">Import recording</button>
+          </fieldset>
+          <p id="import-availability" class="trial-help">Connecting to the local service…</p>
+          <p id="import-status" class="trial-result" role="status" hidden></p>
+          <p id="import-error" class="trial-error" role="alert" hidden></p>
+        </form>
+      </section>
       <section class="sensor-section" aria-labelledby="sensors-title"><div class="section-heading"><h2 id="sensors-title">Sensor status <span id="sensor-total" class="count-badge">0</span></h2><span id="sensor-caption" class="section-caption">Recorded state at playback position</span></div><div id="sensors" class="sensor-grid"><div class="empty-sensors">Sensors will appear when a session is selected.</div></div></section>
       <section id="event-history" class="panel event-panel" aria-labelledby="event-title">
         <div class="panel-heading"><div><p class="eyebrow">SESSION ACTIVITY</p><h2 id="event-title">Event history <span id="event-count" class="count-badge">0</span></h2></div><a id="export" class="secondary-button disabled" aria-disabled="true">↓ Export session CSV</a></div>
         <div class="filters"><div><label for="sensor-filter" class="sr-only">Filter by sensor</label><select id="sensor-filter"><option value="all">All sensors</option></select><label for="event-filter" class="sr-only">Filter by event type</label><select id="event-filter"><option value="all">All events</option><option value="alerts">Alert transitions</option><option value="health">Sensor health</option></select></div><span id="session-label">No session selected</span></div>
-        <div class="table-scroll"><table><thead><tr><th scope="col">SESSION TIME</th><th scope="col">SENSOR</th><th scope="col">EVENT</th><th scope="col">DISTANCE</th><th scope="col">ALERT</th><th scope="col">DETAILS</th></tr></thead><tbody id="events"><tr><td colspan="6" class="empty-table">Run a scenario to start building your event history.</td></tr></tbody></table></div>
+        <p id="event-window" class="render-window" hidden></p>
+        <div class="table-scroll"><table><thead><tr><th scope="col">SESSION TIME</th><th scope="col">SENSOR</th><th scope="col">EVENT</th><th scope="col">DISTANCE</th><th scope="col">ALERT</th><th scope="col">DETAILS</th></tr></thead><tbody id="events"><tr><td colspan="6" class="empty-table">Run a simulation or import a recording to see its event history.</td></tr></tbody></table></div>
       </section>
       <footer><span><span class="status-dot"></span> Local processing · Session history stored on this computer</span><span>C++ ENGINE <span class="footer-divider">/</span> PYTHON SERVICE</span></footer>
     </div>
