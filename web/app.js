@@ -7,7 +7,7 @@ const state = {scenarios: [], streamProfiles: [], selectedProfile: 'two-sensor',
   streamActionError: '', streamPollError: '', importing: false, lastRender: 0, loadingRun: false,
   trialReports: [], reportRunId: null, selectedReportId: null, reportLoadVersion: 0,
   reportsLoading: false, reportsLoaded: false, evaluating: false};
-const colors = ['#bce88b', '#82c7d2', '#d6ace9', '#f1c17a'];
+const colors = ['#ff6b12', '#356fe6', '#9c58d2', '#c87806'];
 const escapeHtml = (value) => String(value).replace(/[&<>"']/g, (char) => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[char]));
 const seconds = (ms) => (ms / 1000).toFixed(2) + ' s';
 const distance = (value) => value == null ? '—' : value >= 1000 ? (value / 1000).toFixed(2) + ' km' : value.toFixed(2) + ' m';
@@ -193,19 +193,19 @@ function renderChart() {
   let svg = `<svg viewBox="0 0 ${width} ${height}" role="img" aria-label="Sensor distance versus session time"><title>Recorded distance samples by sensor</title><desc>Samples are shown up to the playback position. Dashed lines mark configured boundaries. Lines break at invalid samples and each sensor's maximum sample gap.</desc>`;
   if (sharedZone) {
     const zoneY = y(zones.keys().next().value);
-    svg += `<rect x="${left}" y="${zoneY}" width="${innerWidth}" height="${top + innerHeight - zoneY}" fill="#bce88b09"/>`;
+    svg += `<rect x="${left}" y="${zoneY}" width="${innerWidth}" height="${top + innerHeight - zoneY}" fill="#ff6b120b"/>`;
   }
   for (let index = 0; index <= 4; index++) {
     const value = maxDistance * (index / 4);
     const ypos = y(value), xpos = left + innerWidth * index / 4;
-    svg += `<line x1="${left}" x2="${width-right}" y1="${ypos}" y2="${ypos}" stroke="#29383f" stroke-dasharray="2 5"/><text x="${left-12}" y="${ypos+3}" fill="#8298a3" font-size="9" font-family="monospace" text-anchor="end">${maxDistance >= 1000 ? (value/1000).toFixed(1)+'k' : value.toFixed(1)}</text><line x1="${xpos}" x2="${xpos}" y1="${top}" y2="${top+innerHeight}" stroke="#233138"/><text x="${xpos}" y="${height-8}" fill="#8298a3" font-size="9" font-family="monospace" text-anchor="middle">${(duration*index/4000).toFixed(2)}s</text>`;
+    svg += `<line x1="${left}" x2="${width-right}" y1="${ypos}" y2="${ypos}" stroke="#e7e5df" stroke-dasharray="2 5"/><text x="${left-12}" y="${ypos+3}" fill="#8e8d86" font-size="9" font-family="monospace" text-anchor="end">${maxDistance >= 1000 ? (value/1000).toFixed(1)+'k' : value.toFixed(1)}</text><line x1="${xpos}" x2="${xpos}" y1="${top}" y2="${top+innerHeight}" stroke="#efeee9"/><text x="${xpos}" y="${height-8}" fill="#8e8d86" font-size="9" font-family="monospace" text-anchor="middle">${(duration*index/4000).toFixed(2)}s</text>`;
   }
   for (const [zone, zoneIds] of zones) {
     const zoneY = y(zone);
     const color = sharedZone ? colors[0] : colors[allIds.indexOf(zoneIds[0]) % colors.length];
     svg += `<line class="zone-boundary" x1="${left}" x2="${width-right}" y1="${zoneY}" y2="${zoneY}" stroke="${color}" opacity=".5" stroke-dasharray="5 5"><title>${escapeHtml(zoneIds.join(', '))} boundary: ${distance(zone)}</title></line><text x="${width-right-5}" y="${zoneY-7}" fill="${color}" font-size="8" font-family="monospace" text-anchor="end">ZONE ${distance(zone)}</text>`;
   }
-  svg += `<text x="${left}" y="10" fill="#8298a3" font-size="8" font-family="monospace">DISTANCE / m</text>`;
+  svg += `<text x="${left}" y="10" fill="#8e8d86" font-size="8" font-family="monospace">DISTANCE / m</text>`;
   const chartEvents = state.run.events.filter((event) => event.timestamp_ms <= state.cursor && ids.includes(event.sensor_id) && !['INPUT_REJECTED','SENSOR_RECOVERED'].includes(event.event));
   const visibleChartEvents = chartEvents.slice(-1000);
   $('chart-window').hidden = chartEvents.length <= 1000;
@@ -221,14 +221,14 @@ function renderChart() {
       if (previous && event.timestamp_ms - previous.timestamp_ms <= sensorConfig(id).max_sample_gap_ms) {
         svg += `<line x1="${x(previous.timestamp_ms)}" y1="${y(previous.distance_m)}" x2="${xpos}" y2="${ypos}" stroke="${color}" stroke-width="1.7"/>`;
       }
-      svg += `<circle cx="${xpos}" cy="${ypos}" r="3.4" fill="#152126" stroke="${color}" stroke-width="1.7"><title>${escapeHtml(id)} · ${seconds(event.timestamp_ms)} · ${distance(event.distance_m)}</title></circle>`;
+      svg += `<circle cx="${xpos}" cy="${ypos}" r="3.4" fill="#ffffff" stroke="${color}" stroke-width="1.7"><title>${escapeHtml(id)} · ${seconds(event.timestamp_ms)} · ${distance(event.distance_m)}</title></circle>`;
       sampleCount++;
       previous = event;
     }
   });
-  if (!sampleCount) svg += `<text x="${left + innerWidth / 2}" y="${top + innerHeight / 3}" fill="#8298a3" font-size="11" text-anchor="middle">No distance readings at this time</text>`;
+  if (!sampleCount) svg += `<text x="${left + innerWidth / 2}" y="${top + innerHeight / 3}" fill="#8e8d86" font-size="11" text-anchor="middle">No distance readings at this time</text>`;
   const cursorX = x(state.cursor);
-  svg += `<line x1="${cursorX}" x2="${cursorX}" y1="${top}" y2="${top+innerHeight}" stroke="#e5eef1" opacity=".35"/><path d="M ${cursorX-3} ${top-5} L ${cursorX+3} ${top-5} L ${cursorX} ${top}" fill="#e5eef1"/></svg>`;
+  svg += `<line x1="${cursorX}" x2="${cursorX}" y1="${top}" y2="${top+innerHeight}" stroke="#353531" opacity=".28"/><path d="M ${cursorX-3} ${top-5} L ${cursorX+3} ${top-5} L ${cursorX} ${top}" fill="#353531" opacity=".55"/></svg>`;
   $('chart').innerHTML = svg;
 }
 function renderEvents() {
