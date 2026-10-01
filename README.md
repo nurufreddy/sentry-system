@@ -1,3 +1,5 @@
+<img width="1000" height="783" alt="sentry-demo" src="https://github.com/user-attachments/assets/2854f489-f439-4ba9-9873-3a12423c2e86" />
+
 # Sentry Project
 
 C++17 monitoring engine with timestamped simulation, sensor health tracking, and a Python-backed session dashboard.
