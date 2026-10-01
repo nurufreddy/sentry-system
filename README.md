@@ -52,12 +52,12 @@ After connecting the sensor through a compatible USB serial adapter, identify it
 
 ```bash
 make build/lw20_live
-./build/lw20_live --port /dev/cu.usbserial-XXXX --config data/lw20_live.conf --duration-ms 60000 --events build/lw20-trial-001.csv --truth build/lw20-trial-001-truth.csv
+python3 python/lw20_capture.py --port /dev/cu.usbserial-XXXX --trial-id bench-001 --notes "indoor target at measured distances"
 ```
 
-Replace `/dev/cu.usbserial-XXXX` with the actual device path and choose fresh CSV filenames for each trial. The sample configuration accepts 0.2–100 m numeric readings and sets a 5 m monitoring zone; these are software settings, not measured performance. The runner sends `?LDF` every 100 ms and records events using elapsed monotonic milliseconds. It retries a disconnected port at the same path.
+Replace `/dev/cu.usbserial-XXXX` with the actual device path and choose a new trial ID for each run. The launcher creates `build/trials/bench-001/` with the exact configuration copy, event CSV, truth CSV, and a manifest containing timestamps, notes, outcome, and SHA-256 hashes. It refuses to overwrite an existing bundle. The sample configuration accepts 0.2–100 m numeric readings and sets a 5 m monitoring zone; these are software settings, not measured performance. The underlying runner sends `?LDF` every 100 ms and records events using elapsed monotonic milliseconds. It retries a disconnected port at the same path.
 
-With `--truth`, type `s` and Enter when the independently observed target enters, `e` and Enter when it exits, and `q` and Enter to finish. Sensor events and reference intervals use the exact same C++ session clock. An unmatched `e` or duplicate `s` is ignored; an interval still open when the process ends is discarded. The files remain standalone: import the event CSV with the exact configuration, then evaluate it with the matching truth CSV. See the [reference](docs/REFERENCE.md) for serial behavior and limits.
+Type `s` and Enter when the independently observed target enters, `e` and Enter when it exits, and `q` and Enter to finish. Sensor events and reference intervals use the exact same C++ session clock. An unmatched `e` or duplicate `s` is ignored; an interval still open when the process ends is discarded. Import the bundle's `events.csv` with its `monitor.conf`, then evaluate it with `truth.csv`. The lower-level `build/lw20_live` command remains available for direct use; see the [reference](docs/REFERENCE.md) for serial behavior and limits.
 
 ### Import an LW20 recording
 
