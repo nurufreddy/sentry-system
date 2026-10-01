@@ -335,6 +335,115 @@ class TrialServerTests(unittest.TestCase):
             os.close(master)
             os.close(slave)
 
+    def test_saved_evaluations_keep_labels_results_and_recording_across_restart(self):
+        run = self.import_trial()
+        path = "/api/trials/" + run["id"] + "/reports"
+        self.assertEqual(self.request("GET", path)[1], {"reports": []})
+        truth = "start_ms,end_ms\r\n1200,1700\r\n"
+        status, first, _ = self.request("POST", path, {"truth_csv": truth})
+        self.assertEqual(status, 201, first)
+        self.assertEqual(first["truth_csv"], truth)
+        self.assertEqual(first["truth_hash"], hashlib.sha256(truth.encode()).hexdigest())
+        self.assertEqual(first["run_id"], run["id"])
+        self.assertEqual(first["sensor_id"], "lw20")
+        self.assertEqual(first["algorithm"], "alert-start-interval-v1")
+        self.assertEqual(first["intervals"], [{"start_ms": 1200, "end_ms": 1700}])
+        self.assertEqual(first["recording"], {
+            "source_type": "simulation", "source_hash": run["source_hash"],
+            "config_hash": run["trial"]["config_hash"], "last_event_ms": run["duration_ms"],
+        })
+        self.assertEqual(first["result"], {
+            "sensor_id": "lw20", "truth_intervals": 1, "detected_intervals": 1,
+            "missed_intervals": 0, "unmatched_alert_starts": 0, "first_alert_delay_ms": [200],
+            "sensor_missing_events": 2, "sensor_error_events": 1, "sensor_recovered_events": 2,
+        })
+        status, second, _ = self.request("POST", path, {"truth_csv": "start_ms,end_ms\n"})
+        self.assertEqual(status, 201, second)
+        self.assertNotEqual(first["id"], second["id"])
+        self.assertEqual(second["result"]["unmatched_alert_starts"], 1)
+        self.assertEqual(second["result"]["truth_intervals"], 0)
+        self.assertEqual(self.request("GET", path)[1], {"reports": [second, first]})
+        self.assertEqual(self.request("GET", "/api/runs/" + run["id"])[1], run)
+        self.server.shutdown()
+        self.server.server_close()
+        self.thread.join()
+        self.app = Application(self.database)
+        self.server = create_server(self.app, 0)
+        self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
+        self.thread.start()
+        self.port = self.server.server_address[1]
+        self.assertEqual(self.request("GET", path)[1], {"reports": [second, first]})
+        self.assertEqual(self.request("GET", "/api/runs/" + run["id"])[1], run)
+
+    def test_evaluation_rejects_bad_labels_and_preserves_previous_report(self):
+        run = self.import_trial()
+        path = "/api/trials/" + run["id"] + "/reports"
+        body = {"truth_csv": "start_ms,end_ms\n1200,1700\n"}
+        status, saved, _ = self.request("POST", path, body)
+        self.assertEqual(status, 201, saved)
+        for payload in [
+            {}, {"truth_csv": None}, {**body, "extra": 1},
+            {"truth_csv": "start_ms,end_ms\n1200,3100\n"},
+            {"truth_csv": "start_ms,end_ms\n1200,1700\n1600,1800\n"},
+            {"truth_csv": "start_ms,end_ms\n1200,1700"},
+            '{"truth_csv":"start_ms,end_ms\\n","truth_csv":"start_ms,end_ms\\n"}',
+        ]:
+            with self.subTest(payload=payload):
+                self.assertEqual(self.request("POST", path, payload)[0], 400)
+        self.assertEqual(self.request("GET", path)[1], {"reports": [saved]})
+        self.assertEqual(self.request("GET", "/api/runs/" + run["id"])[1], run)
+
+    def test_evaluation_guards_and_session_eligibility(self):
+        run = self.import_trial()
+        path = "/api/trials/" + run["id"] + "/reports"
+        body = {"truth_csv": "start_ms,end_ms\n1200,1700\n"}
+        for headers, expected in [
+            ({"Host": "untrusted.example"}, 403),
+            ({"Origin": "https://untrusted.example"}, 403),
+            ({"Content-Type": "text/plain"}, 415),
+            ({"Content-Length": str(128 * 1024 + 1)}, 400),
+        ]:
+            with self.subTest(headers=headers):
+                self.assertEqual(self.request("POST", path, "{}", headers)[0], expected)
+        self.app.run_lock.acquire()
+        try:
+            self.assertEqual(self.request("POST", path, body)[0], 409)
+        finally:
+            self.app.run_lock.release()
+        unknown = "/api/trials/" + "0" * 32 + "/reports"
+        self.assertEqual(self.request("GET", unknown)[0], 404)
+        self.assertEqual(self.request("POST", unknown, body)[0], 404)
+        empty = self.import_trial(self.payload(events_csv=",".join(CSV_FIELDS) + "\n"))
+        self.assertEqual(self.request("POST", "/api/trials/" + empty["id"] + "/reports", body)[0], 409)
+        status, replay, _ = self.request("POST", "/api/runs", {"scenario_id": "lw20-mock"})
+        self.assertEqual(status, 201, replay)
+        replay_path = "/api/trials/" + replay["id"] + "/reports"
+        self.assertEqual(self.request("GET", replay_path)[0], 409)
+        self.assertEqual(self.request("POST", replay_path, body)[0], 409)
+        self.assertEqual(self.request("GET", path)[1], {"reports": []})
+
+    def test_evaluation_write_failure_and_report_limit_preserve_history(self):
+        run = self.import_trial()
+        path = "/api/trials/" + run["id"] + "/reports"
+        body = {"truth_csv": "start_ms,end_ms\n1200,1700\n"}
+        with closing(sqlite3.connect(self.database)) as connection, connection:
+            connection.executescript("""
+                CREATE TRIGGER fail_trial_report AFTER INSERT ON trial_reports
+                BEGIN SELECT RAISE(ABORT, 'test report write failure'); END;
+            """)
+        self.assertEqual(self.request("POST", path, body)[0], 500)
+        self.assertEqual(self.request("GET", path)[1], {"reports": []})
+        with closing(sqlite3.connect(self.database)) as connection, connection:
+            connection.execute("DROP TRIGGER fail_trial_report")
+        saved = []
+        for _ in range(20):
+            status, report, _ = self.request("POST", path, body)
+            self.assertEqual(status, 201, report)
+            saved.append(report)
+        self.assertEqual(self.request("POST", path, body)[0], 409)
+        self.assertEqual(self.request("GET", path)[1], {"reports": list(reversed(saved))})
+        self.assertEqual(self.request("GET", "/api/runs/" + run["id"])[1], run)
+
     def wait_event(self, process, log, event_name):
         deadline = time.monotonic() + 5
         events = []

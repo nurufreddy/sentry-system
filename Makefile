@@ -18,6 +18,7 @@ test: build/sentry build/stream_demo build/lw20_live
 	python3 -m unittest discover -s tests -p test_stream_server.py
 	python3 -m unittest discover -s tests -p test_trial_report.py
 	python3 -m unittest discover -s tests -p test_trial_import.py
+	python3 -m unittest discover -s tests -p test_trial_evaluation.py
 	python3 -m unittest discover -s tests -p test_trial_server.py
 	python3 tests/test_lw20_live.py ./build/lw20_live
 

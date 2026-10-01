@@ -135,6 +135,16 @@ python3 python/trial_report.py --events build/NEW.csv --truth data/lw20_mock_tru
 
 The truth file has `start_ms,end_ms` columns with positive, ordered, nonoverlapping intervals. Both files must use the same session origin. The report matches at most one `ALERT_STARTED` per interval, counts missed intervals and unmatched starts, and counts sensor health transitions. It does not infer target identity or prove physical detection; a real trial requires independently measured and timed truth data.
 
+### Saved dashboard reports
+
+Select an imported LW20 recording and supply its independent reference CSV in the trial evaluation panel. Reference times are elapsed integer milliseconds on the same clock as the recording, using start-inclusive, end-exclusive intervals `[start_ms,end_ms)`. Do not derive reference labels from the monitor alerts being evaluated. The bundled mock's `data/lw20_mock_truth.csv` gives one matched interval and a 200 ms delay when used with the corresponding imported mock recording.
+
+The dashboard accepts complete UTF-8 LF/CRLF CSV files with exactly `start_ms,end_ms` columns, up to 64 KiB and 1,000 ordered, nonoverlapping intervals. Each interval must have positive duration and end at or before the last saved event timestamp, within 24 hours of the recording's session origin. A header-only file declares no target-present intervals; it is valid and leaves all alert starts unmatched. Empty event recordings cannot be evaluated. Service-generated replay/stream sessions must first be exported and imported as supported LW20 recordings to use this interface.
+
+The `alert-start-interval-v1` algorithm uses the existing CLI evaluator: the first unused alert start within each interval is matched, and delay is that start minus the interval start. An already-active alert is not a new detection. Extra starts within an interval remain unmatched. `first_alert_delay_ms` contains matched delays in reference-interval order and omits intervals without a match. Unmatched starts are not automatically proven false alarms; absent or inaccurate labels can also explain them. Health values count transition events, not downtime. No accuracy percentage or physical performance certification is inferred.
+
+Each successful evaluation creates a new immutable report, with a maximum of 20 per recording. Previous reports, labels and the underlying event history remain unchanged. Reports retain the exact reference text/hash, parsed intervals, algorithm version, creation time, results, recording ID, declared source and recording/configuration hashes. The dashboard reopens report history and downloads the selected report as JSON. Hashes identify submitted content and do not establish independent ground truth. A failed validation or report write leaves both earlier reports and the recording intact.
+
 ## Timestamped replay format
 
 Rows use `timestamp_ms sensor_id distance_m`. Blank lines and `#` comments are allowed. `TICK timestamp_ms` advances the simulated clock without inventing a sensor measurement.
@@ -342,6 +352,8 @@ The dashboard uses the following endpoints on the same local server:
 | `GET /api/scenarios` | Available scenario IDs, descriptions, defaults, and expected sensor definitions |
 | `POST /api/runs` | Execute a scenario and save a session; JSON body with `scenario_id` set to `proximity`, `long-range`, `registered`, `recovery`, or `lw20-mock` |
 | `POST /api/trials` | Validate and save one LW20 trial upload; return `201` with the saved session and ordered events |
+| `GET /api/trials/{id}/reports` | List immutable evaluations for an imported recording, newest first, as `{ "reports": [...] }` |
+| `POST /api/trials/{id}/reports` | Validate `{ "truth_csv": "..." }`, evaluate the imported recording and save a report; return `201` |
 | `GET /api/stream-profiles` | Available streaming profile IDs, titles, and descriptions |
 | `POST /api/streams` | Start a simulation; JSON body `{}` for the default or `{"profile_id":"fault-recovery"}`; return `202` with the initial session |
 | `GET /api/streams/active` | `{ "run": <session or null> }` for the stream currently owned by this server |
@@ -355,6 +367,8 @@ Replay creation returns `201` on success. Replay and stream creation return `409
 Trial import accepts a JSON object with exactly `title`, `source_type`, `notes`, `config_text`, and `events_csv`. All values are strings; `source_type` is `simulation` or `physical_trial`, and notes may be empty. The HTTP JSON body limit is 12 MiB for this endpoint; existing execution endpoints retain their 4096-byte limit. Invalid uploads return `400`, unsupported content types return `415`, and the shared run lock returns `409` while another session is active. Imports do not execute commands or accept filesystem paths. Source/config labels are user supplied, so importing does not substitute the installed engine's hash. Saved runs have `kind: "trial_import"`, `status: "completed"` (import finished), and `trial: {source_type, notes, config_text, config_hash}`. The existing list, detail and export endpoints serve imports alongside previous sessions.
 
 Scenario IDs are restricted to the supplied examples; the API does not accept arbitrary paths, commands, or stream configuration. Non-finite measurements use JSON `null` for `distance_m` while `distance_raw` retains their original CSV text for export.
+
+Report POST requests accept exactly one string field, `truth_csv`, with a 128 KiB JSON body limit. Duplicate/unknown fields or invalid labels return `400`; an unknown recording returns `404`; unsupported session kinds, empty recordings, 20 existing reports, or an active execution holding the shared lock return `409`. Content-type and origin/host checks match other creation endpoints. Report persistence failures return `500` without modifying saved recording data. Reports contain `id`, `run_id`, `created_at`, `sensor_id`, `algorithm`, `truth_csv`, `truth_hash`, parsed `intervals`, `result`, and `recording: {source_type, source_hash, config_hash, last_event_ms}`. GET supports imported recordings even if they have no reports yet.
 
 Session metadata includes `sensors`, a list of `{sensor_id, registered_at_ms, config}` definitions, and `registry_hash`, which is null when no registry was supplied. Unlisted sensor IDs use the session's global `config`. CSV export remains an event log; it does not add rows for definitions or invent observations for silent sensors.
 

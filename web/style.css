@@ -66,4 +66,25 @@
 .render-window{font-size:10px;line-height:1.6;color:var(--muted);margin:0;padding:0 23px 12px}
 .event-panel .render-window{padding-top:12px}
 .trial-details[hidden]{display:none}
+.trial-evaluation{border-top:1px solid var(--line);margin-top:20px;padding-top:20px}
+.trial-evaluation h3{font-size:14px;margin:0 0 10px}
+.trial-evaluation code{font:10px var(--mono);color:#c6d1d4}
+#evaluation-form{margin-top:17px}
+#evaluation-fields{border:0;margin:0;padding:0;min-width:0;display:flex;gap:16px;align-items:flex-start}
+#evaluation-fields .trial-field{flex:1}
+#evaluate-trial{flex-shrink:0;margin-top:24px;min-height:36px;font-size:11px}
+.report-history{border-top:1px solid var(--line);margin-top:20px;padding-top:18px;display:flex;gap:10px;align-items:center;flex-wrap:wrap}
+.report-history label{font-size:11px;color:#c6d1d4}
+.report-history label span{color:var(--muted);font:10px var(--mono)}
+.report-history select{max-width:100%;min-width:0;flex:1 1 230px}
+.report-history button{min-height:34px}
+#evaluation-report-info{margin-top:18px}
+.evaluation-metrics{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px;margin:14px 0}
+.evaluation-metrics>div{border:1px solid var(--line);border-radius:4px;padding:12px;background:#101a20}
+.evaluation-metrics dt{font-size:10px;color:var(--muted)}
+.evaluation-metrics dd{font:22px var(--mono);margin:6px 0 0;color:#c6d1d4}
+.evaluation-delays{font:10px/1.8 var(--mono);color:#c6d1d4;overflow-wrap:anywhere;margin:8px 0 16px}
+#evaluation-labels{max-height:250px;overflow:auto}
+@media(max-width:920px){#evaluation-fields{display:block}#evaluate-trial{margin-top:12px}.report-history label{flex-basis:100%}}
+@media(max-width:650px){.evaluation-metrics{grid-template-columns:repeat(2,minmax(0,1fr))}.report-history select{flex-basis:100%}.report-history button{min-height:38px}#evaluate-trial{width:100%;min-height:40px}}
 @media(max-width:650px){.trial-form-grid{grid-template-columns:1fr;gap:15px}#trial-form,.trial-details-body{padding:0 17px 17px}.trial-import .panel-description{padding:0 17px}.trial-field input,.trial-field select,.trial-field textarea{font-size:12px}.render-window{padding-left:17px;padding-right:17px}.session-button{max-width:230px}.sessions{max-height:108px}.trial-import{margin-top:17px}}

@@ -65,6 +65,29 @@
           <p id="trial-source" class="trial-source"></p>
           <p id="trial-notes" class="trial-notes"></p>
           <details class="trial-provenance"><summary>Supplied configuration and file fingerprints</summary><p class="trial-help">These settings were supplied with the import. File fingerprints identify the uploaded content; they do not verify its origin.</p><pre id="trial-config"></pre><dl><dt>CSV SHA-256</dt><dd id="trial-csv-hash"></dd><dt>Configuration SHA-256</dt><dd id="trial-config-hash"></dd></dl></details>
+          <section class="trial-evaluation" aria-labelledby="evaluation-title">
+            <p class="eyebrow">INDEPENDENT REFERENCE LABELS</p><h3 id="evaluation-title">Compare alert starts with target intervals</h3>
+            <p class="trial-help">Record when the target was present independently of the sensor events. Use the recording's same session clock, in integer milliseconds. Each interval includes its start and excludes its end: <code>[start_ms, end_ms)</code>.</p>
+            <p class="trial-help">A match requires a new alert start inside an interval; an alert already active when the interval begins does not count. Each interval matches at most one alert start. Unmatched starts are not necessarily false alarms. This comparison does not verify the user-declared recording source or device performance.</p>
+            <form id="evaluation-form">
+              <fieldset id="evaluation-fields" disabled>
+                <legend class="sr-only">Independent target interval labels</legend>
+                <div class="trial-field"><label for="evaluation-truth">Reference interval CSV</label><input id="evaluation-truth" name="truth_csv" type="file" accept=".csv,text/csv" required aria-describedby="evaluation-file-help evaluation-availability"><p id="evaluation-file-help" class="trial-help">Header: <code>start_ms,end_ms</code>. Supply up to 1,000 ordered, nonoverlapping intervals within the recording's duration · maximum 64 KiB. A header-only CSV declares no target intervals.</p></div>
+                <button id="evaluate-trial" class="secondary-button" type="submit">Compare and save report</button>
+              </fieldset>
+              <p id="evaluation-availability" class="trial-help"></p>
+              <p id="evaluation-status" class="trial-result" role="status" hidden></p>
+              <p id="evaluation-error" class="trial-error" role="alert" hidden></p>
+            </form>
+            <div class="report-history"><label for="evaluation-report">Saved comparisons <span id="evaluation-report-count"></span></label><select id="evaluation-report" disabled><option value="">No saved comparisons</option></select><button id="evaluation-reload" type="button" class="secondary-button" disabled>Reload reports</button><button id="evaluation-download" type="button" class="secondary-button" disabled>Download report JSON</button></div>
+            <p class="trial-help">Each saved report is immutable. Upload revised labels to create another comparison (up to 20 per recording).</p>
+            <div id="evaluation-result" hidden>
+              <p id="evaluation-report-info" class="trial-help"></p>
+              <dl id="evaluation-metrics" class="evaluation-metrics"></dl>
+              <p class="trial-help">First alert delay for each matched interval, in interval order. Missed intervals have no delay entry.</p><p id="evaluation-delays" class="evaluation-delays"></p>
+              <details class="trial-provenance"><summary>Original reference labels and report fingerprint</summary><p id="evaluation-label-window" class="trial-help"></p><pre id="evaluation-labels"></pre><dl><dt>Reference CSV SHA-256</dt><dd id="evaluation-hash"></dd><dt>Comparison algorithm</dt><dd id="evaluation-algorithm"></dd><dt>Report ID</dt><dd id="evaluation-id"></dd></dl></details>
+            </div>
+          </section>
         </div>
       </section>
       <section class="panel trial-import" aria-labelledby="import-title">

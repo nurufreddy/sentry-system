@@ -25,6 +25,18 @@ import uuid
 
 from sentry_stream import PROFILES, StreamBusy, StreamManager, StreamNotFound
 from sentry_trial import MAX_REQUEST_BYTES, validate_trial
+from sentry_evaluation import evaluate_trial
+
+MAX_REPORT_REQUEST_BYTES = 128 * 1024
+MAX_TRIAL_REPORTS = 20
+
+
+class TrialReportNotFound(Exception):
+    pass
+
+
+class TrialReportConflict(Exception):
+    pass
 
 ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_CONFIG = {
@@ -175,6 +187,11 @@ class Store:
                     run_id TEXT NOT NULL REFERENCES runs(id), seq INTEGER NOT NULL,
                     payload_json TEXT NOT NULL, PRIMARY KEY (run_id, seq)
                 );
+                CREATE TABLE IF NOT EXISTS trial_reports (
+                    id TEXT PRIMARY KEY, run_id TEXT NOT NULL REFERENCES runs(id),
+                    payload_json TEXT NOT NULL
+                );
+                CREATE INDEX IF NOT EXISTS trial_reports_run ON trial_reports(run_id);
             """)
             # Preserve history created before registered sensors were stored.
             columns = {row["name"] for row in connection.execute("PRAGMA table_info(runs)")}
@@ -253,6 +270,28 @@ class Store:
             result["events"] = [json.loads(event[0]) for event in connection.execute(
                 "SELECT payload_json FROM events WHERE run_id=? ORDER BY seq", (run_id,))]
             return result
+        finally:
+            connection.close()
+
+    def save_trial_report(self, report):
+        connection = self.connect()
+        try:
+            with connection:
+                connection.execute("BEGIN IMMEDIATE")
+                count = connection.execute("SELECT COUNT(*) FROM trial_reports WHERE run_id=?",
+                                           (report["run_id"],)).fetchone()[0]
+                if count >= MAX_TRIAL_REPORTS:
+                    raise TrialReportConflict("This recording already has 20 saved reports")
+                connection.execute("INSERT INTO trial_reports VALUES (?,?,?)", (
+                    report["id"], report["run_id"], json.dumps(report, allow_nan=False)))
+        finally:
+            connection.close()
+
+    def trial_reports(self, run_id):
+        connection = self.connect()
+        try:
+            return [json.loads(row[0]) for row in connection.execute(
+                "SELECT payload_json FROM trial_reports WHERE run_id=? ORDER BY rowid DESC", (run_id,))]
         finally:
             connection.close()
 
@@ -356,6 +395,29 @@ class Application:
         self.store.save(metadata, events)
         return {**metadata, "events": events}
 
+    def report_recording(self, run_id):
+        run = self.store.get(run_id)
+        if run is None:
+            raise TrialReportNotFound()
+        if run.get("kind") != "trial_import" or run.get("status") != "completed":
+            raise TrialReportConflict("Reports currently support imported LW20 recordings")
+        return run
+
+    def evaluate_trial(self, run_id, body):
+        run = self.report_recording(run_id)
+        if not run["events"]:
+            raise TrialReportConflict("This recording has no events to evaluate")
+        evaluated = evaluate_trial(body, run)
+        report = {
+            **evaluated, "id": uuid.uuid4().hex, "run_id": run_id,
+            "created_at": datetime.now(timezone.utc).isoformat(timespec="milliseconds"),
+            "recording": {"source_type": run["trial"]["source_type"],
+                          "source_hash": run["source_hash"], "config_hash": run["trial"]["config_hash"],
+                          "last_event_ms": run["duration_ms"]},
+        }
+        self.store.save_trial_report(report)
+        return report
+
     def run(self, scenario_id):
         scenario = SCENARIOS[scenario_id]
         if not self.engine.is_file():
@@ -456,6 +518,15 @@ def create_server(app, port=8765):
                                                 "mode": "simulation", "stream_engine_available": app.streams.engine.is_file()})
                 if path == "/api/streams/active":
                     return self.send_json(200, {"run": app.streams.active()})
+                reports = re.fullmatch(r"/api/trials/([0-9a-f]{32})/reports", path)
+                if reports:
+                    try:
+                        app.report_recording(reports[1])
+                    except TrialReportNotFound:
+                        return self.send_json(404, {"error": "Session not found"})
+                    except TrialReportConflict as error:
+                        return self.send_json(409, {"error": str(error)})
+                    return self.send_json(200, {"reports": app.store.trial_reports(reports[1])})
                 match = re.fullmatch(r"/api/runs/([0-9a-f]{32})(/events.csv)?", path)
                 if match:
                     run = app.store.get(match[1])
@@ -491,13 +562,14 @@ def create_server(app, port=8765):
                 return self.send_json(403, {"error": "Cross-origin requests are not allowed"})
             path = urlsplit(self.path).path
             stop = re.fullmatch(r"/api/streams/([0-9a-f]{32})/stop", path)
-            if path not in {"/api/runs", "/api/streams", "/api/trials"} and not stop:
+            reports = re.fullmatch(r"/api/trials/([0-9a-f]{32})/reports", path)
+            if path not in {"/api/runs", "/api/streams", "/api/trials"} and not stop and not reports:
                 return self.send_json(404, {"error": "Not found"})
             if self.headers.get("Content-Type", "").split(";", 1)[0] != "application/json":
                 return self.send_json(415, {"error": "Send application/json"})
             try:
                 length = int(self.headers.get("Content-Length", "0"))
-                limit = MAX_REQUEST_BYTES if path == "/api/trials" else 4096
+                limit = MAX_REPORT_REQUEST_BYTES if reports else MAX_REQUEST_BYTES if path == "/api/trials" else 4096
                 if not 0 < length <= limit:
                     return self.send_json(400, {"error": "Invalid request size"})
                 def unique_fields(pairs):
@@ -508,7 +580,24 @@ def create_server(app, port=8765):
                         result[key] = value
                     return result
                 body = json.loads(self.rfile.read(length),
-                                  object_pairs_hook=unique_fields if path == "/api/trials" else None)
+                                  object_pairs_hook=unique_fields if path == "/api/trials" or reports else None)
+                if reports:
+                    if not app.run_lock.acquire(blocking=False):
+                        return self.send_json(409, {"error": "Another session is running. Try again shortly."})
+                    try:
+                        result = app.evaluate_trial(reports[1], body)
+                    except TrialReportNotFound:
+                        return self.send_json(404, {"error": "Session not found"})
+                    except TrialReportConflict as error:
+                        return self.send_json(409, {"error": str(error)})
+                    except ValueError as error:
+                        return self.send_json(400, {"error": str(error)[:1000]})
+                    except (RuntimeError, OSError, sqlite3.Error) as error:
+                        self.log_error("Trial report failed: %s", error)
+                        return self.send_json(500, {"error": "Could not save the report; recording is unchanged"})
+                    finally:
+                        app.run_lock.release()
+                    return self.send_json(201, result)
                 if path == "/api/trials":
                     if not app.run_lock.acquire(blocking=False):
                         return self.send_json(409, {"error": "Another session is running. Try again shortly."})

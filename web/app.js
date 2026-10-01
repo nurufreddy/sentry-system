@@ -4,7 +4,9 @@ const state = {scenarios: [], streamProfiles: [], selectedProfile: 'two-sensor',
   selectedScenario: 'long-range', sensorFilter: 'all', eventFilter: 'all', lastFrame: 0, loadVersion: 0,
   connected: false, engineReady: false, streamReady: false, refreshing: false, stopping: false, stopRequestedId: null,
   activeStream: null, lastStream: null, liveVersion: 0, pollTimer: null, pollInFlight: false,
-  streamActionError: '', streamPollError: '', importing: false, lastRender: 0};
+  streamActionError: '', streamPollError: '', importing: false, lastRender: 0, loadingRun: false,
+  trialReports: [], reportRunId: null, selectedReportId: null, reportLoadVersion: 0,
+  reportsLoading: false, reportsLoaded: false, evaluating: false};
 const colors = ['#bce88b', '#82c7d2', '#d6ace9', '#f1c17a'];
 const escapeHtml = (value) => String(value).replace(/[&<>"']/g, (char) => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[char]));
 const seconds = (ms) => (ms / 1000).toFixed(2) + ' s';
@@ -26,7 +28,7 @@ const latestEventTime = (run) => run.events.reduce((time, event) => Math.max(tim
 function renderControls() {
   const active = isRunning(state.activeStream);
   const stopping = state.stopping || (active && state.stopRequestedId === state.activeStream.id);
-  const unavailable = state.busy || state.refreshing || !state.connected;
+  const unavailable = state.busy || state.refreshing || state.loadingRun || !state.connected;
   $('refresh').disabled = state.busy || state.refreshing || state.stopping;
   $('run').disabled = unavailable || active || !state.engineReady;
   $('start-stream').disabled = unavailable || active || !state.streamReady;
@@ -34,6 +36,23 @@ function renderControls() {
   $('trial-fields').disabled = unavailable || active || state.stopping;
   $('import-trial').textContent = state.importing ? 'Importing…' : 'Import recording';
   $('import-availability').textContent = active ? 'Import becomes available when the active simulation ends.' : !state.connected ? 'Waiting for the local service…' : 'The complete recording is checked before it is saved.';
+  const evaluable = isTrial(state.run) && state.run.events.length > 0;
+  const reportsReady = state.reportRunId === state.run?.id && state.reportsLoaded && !state.reportsLoading;
+  const reportLimit = state.trialReports.length >= 20;
+  $('evaluation-fields').disabled = unavailable || active || state.stopping || !evaluable || !reportsReady || reportLimit;
+  $('evaluate-trial').textContent = state.evaluating ? 'Comparing…' : 'Compare and save report';
+  $('evaluation-report').disabled = unavailable || state.stopping || !reportsReady || !state.trialReports.length;
+  $('evaluation-reload').disabled = unavailable || state.stopping || !isTrial(state.run) || state.reportsLoading;
+  $('evaluation-download').disabled = unavailable || state.stopping || !reportsReady || !state.selectedReportId;
+  $('evaluation-availability').textContent = !evaluable ? 'A recording must contain events before it can be evaluated.'
+    : state.evaluating ? 'Comparing the complete saved recording and saving the report…'
+    : state.reportsLoading ? 'Loading saved comparisons…'
+    : !state.reportsLoaded ? 'Use Reload reports to load saved comparisons before creating another report.'
+    : active ? 'Comparison becomes available when the active simulation ends.'
+    : !state.connected ? 'Waiting for the local service…'
+    : unavailable || state.stopping ? 'Wait for the current operation to finish.'
+    : reportLimit ? 'This recording has reached its limit of 20 immutable reports.'
+    : `Reference times must be between 0 and ${state.run.duration_ms.toLocaleString()} ms. Comparison uses the complete recording, regardless of playback position.`;
   $('stop-stream').disabled = !active || stopping || !state.connected;
   $('stop-stream').textContent = stopping ? 'Stopping…' : 'Stop simulation';
   $('open-stream').hidden = !active || state.activeStream.id === state.run?.id;
@@ -256,8 +275,80 @@ function render() {
   renderChart();
   renderEvents();
 }
+function evaluationError(message = '') {
+  $('evaluation-error').textContent = message;
+  $('evaluation-error').hidden = !message;
+}
+function selectedReport() {
+  return state.reportRunId === state.run?.id
+    ? state.trialReports.find((report) => report.id === state.selectedReportId) : null;
+}
+function renderEvaluationReport() {
+  const report = selectedReport();
+  $('evaluation-result').hidden = !report;
+  if (!report) return;
+  const result = report.result;
+  $('evaluation-report-info').textContent = `Saved ${new Date(report.created_at).toLocaleString()} · Sensor ${report.sensor_id} · ${result.truth_intervals.toLocaleString()} reference intervals`;
+  const metrics = [
+    ['Intervals with an alert start', result.detected_intervals], ['Missed intervals', result.missed_intervals],
+    ['Unmatched alert starts', result.unmatched_alert_starts], ['Sensor missing events', result.sensor_missing_events],
+    ['Sensor error events', result.sensor_error_events], ['Sensor recovered events', result.sensor_recovered_events],
+  ];
+  $('evaluation-metrics').innerHTML = metrics.map(([label, value]) => `<div><dt>${escapeHtml(label)}</dt><dd>${escapeHtml(value.toLocaleString())}</dd></div>`).join('');
+  const delays = result.first_alert_delay_ms;
+  $('evaluation-delays').textContent = delays.length
+    ? delays.slice(0, 100).map((value) => `${value.toLocaleString()} ms`).join(' · ') + (delays.length > 100 ? ` · Showing the first 100 of ${delays.length.toLocaleString()} delays. Download the report JSON for all values.` : '')
+    : 'No matched intervals; no first alert delays.';
+  const csvLines = report.truth_csv.split(/\r\n|\n|\r/);
+  $('evaluation-labels').textContent = csvLines.slice(0, 101).join('\n');
+  $('evaluation-label-window').textContent = report.intervals.length > 100
+    ? `Showing the header and first 100 of ${report.intervals.length.toLocaleString()} reference intervals. Download the report JSON for the complete original CSV and all results.`
+    : 'Labels supplied for this comparison. The report JSON retains the exact original CSV text.';
+  $('evaluation-hash').textContent = report.truth_hash;
+  $('evaluation-algorithm').textContent = report.algorithm;
+  $('evaluation-id').textContent = report.id;
+}
+function renderTrialReports() {
+  if (!state.trialReports.some((report) => report.id === state.selectedReportId)) state.selectedReportId = state.trialReports[0]?.id || null;
+  $('evaluation-report-count').textContent = `(${state.trialReports.length}/20)`;
+  $('evaluation-report').innerHTML = state.trialReports.length
+    ? state.trialReports.map((report, index) => `<option value="${escapeHtml(report.id)}">${index === 0 ? 'Latest · ' : ''}${escapeHtml(new Date(report.created_at).toLocaleString())} · ${escapeHtml(report.id.slice(0, 6))}</option>`).join('')
+    : '<option value="">No saved comparisons</option>';
+  $('evaluation-report').value = state.selectedReportId || '';
+  renderEvaluationReport();
+  renderControls();
+}
+async function loadTrialReports(runId, selection = state.loadVersion) {
+  const version = ++state.reportLoadVersion;
+  state.reportsLoading = true;
+  state.reportsLoaded = false;
+  renderControls();
+  try {
+    const {reports} = await api(`/api/trials/${runId}/reports`);
+    if (version !== state.reportLoadVersion || selection !== state.loadVersion || runId !== state.run?.id) return;
+    state.trialReports = reports;
+    state.reportsLoaded = true;
+    renderTrialReports();
+  } catch (reason) {
+    if (version === state.reportLoadVersion && selection === state.loadVersion && runId === state.run?.id) evaluationError('Could not load saved comparisons. Use Reload reports to retry. ' + reason.message);
+  } finally {
+    if (version === state.reportLoadVersion) { state.reportsLoading = false; renderControls(); }
+  }
+}
 function selectRun(run, autoplay = false) {
   state.run = run;
+  if (state.reportRunId !== run.id) {
+    ++state.reportLoadVersion;
+    state.reportRunId = run.id;
+    state.trialReports = [];
+    state.selectedReportId = null;
+    state.reportsLoading = false;
+    state.reportsLoaded = false;
+    $('evaluation-form').reset();
+    $('evaluation-status').hidden = true;
+    evaluationError();
+    renderTrialReports();
+  }
   $('trial-details').hidden = !isTrial(run);
   if (isTrial(run)) {
     $('trial-title').textContent = run.title;
@@ -266,6 +357,7 @@ function selectRun(run, autoplay = false) {
     $('trial-config').textContent = run.trial?.config_text || '';
     $('trial-csv-hash').textContent = run.source_hash || 'Unavailable';
     $('trial-config-hash').textContent = run.trial?.config_hash || 'Unavailable';
+    loadTrialReports(run.id);
   }
   if (run.kind === 'stream' && state.streamProfiles.some((item) => item.id === run.profile)) {
     state.selectedProfile = run.profile;
@@ -303,12 +395,15 @@ function updateSelectedRun(run) {
 }
 async function loadRun(id) {
   const version = ++state.loadVersion;
+  state.loadingRun = true;
   state.playing = false;
+  renderControls();
   error();
   try {
     const run = await api('/api/runs/' + id);
     if (version === state.loadVersion) { rememberRun(run); selectRun(run); }
   } catch (reason) { if (version === state.loadVersion) error(reason.message); }
+  finally { if (version === state.loadVersion) { state.loadingRun = false; renderControls(); } }
 }
 function schedulePoll(delay = isRunning(state.activeStream) || isRunning(state.run) ? 200 : 1500) {
   clearTimeout(state.pollTimer);
@@ -461,6 +556,63 @@ $('trial-form').addEventListener('submit', async (event) => {
     state.importing = false;
     renderControls(); schedulePoll(0);
   }
+});
+$('evaluation-form').addEventListener('submit', async (event) => {
+  event.preventDefault();
+  if ($('evaluation-fields').disabled || !isTrial(state.run)) return;
+  if (!$('evaluation-form').reportValidity()) return;
+  evaluationError();
+  $('evaluation-status').hidden = true;
+  const truthFile = $('evaluation-truth').files[0];
+  if (!truthFile || truthFile.size > 64 * 1024) {
+    evaluationError(!truthFile ? 'Choose an independent reference interval CSV.' : 'The reference interval CSV must be at most 64 KiB.');
+    return;
+  }
+  const runId = state.run.id;
+  const selection = state.loadVersion;
+  state.busy = true;
+  state.evaluating = true;
+  state.playing = false;
+  ++state.liveVersion;
+  renderControls();
+  try {
+    const truth_csv = new TextDecoder('utf-8', {fatal:true, ignoreBOM:true}).decode(await truthFile.arrayBuffer());
+    if (selection !== state.loadVersion || runId !== state.run?.id) return;
+    const report = await api(`/api/trials/${runId}/reports`, {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({truth_csv})});
+    if (selection !== state.loadVersion || runId !== state.run?.id) return;
+    state.trialReports = [report, ...state.trialReports.filter((item) => item.id !== report.id)];
+    state.selectedReportId = report.id;
+    $('evaluation-form').reset();
+    $('evaluation-status').textContent = 'Comparison saved. The report preserves the supplied reference labels and complete results.';
+    $('evaluation-status').hidden = false;
+    renderTrialReports();
+  } catch (reason) {
+    if (selection === state.loadVersion && runId === state.run?.id) evaluationError('Could not save the comparison. ' + reason.message);
+  } finally {
+    state.busy = false;
+    state.evaluating = false;
+    renderControls(); schedulePoll(0);
+  }
+});
+$('evaluation-report').addEventListener('change', () => {
+  state.selectedReportId = $('evaluation-report').value;
+  renderEvaluationReport(); renderControls();
+});
+$('evaluation-reload').addEventListener('click', () => {
+  if ($('evaluation-reload').disabled || !isTrial(state.run)) return;
+  evaluationError();
+  loadTrialReports(state.run.id);
+});
+$('evaluation-download').addEventListener('click', () => {
+  const report = selectedReport();
+  if ($('evaluation-download').disabled || !report) return;
+  const url = URL.createObjectURL(new Blob([JSON.stringify(report, null, 2) + '\n'], {type:'application/json'}));
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = `sentry-${report.run_id.slice(0, 8)}-report-${report.id.slice(0, 8)}.json`;
+  document.body.append(link);
+  link.click(); link.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
 });
 $('start-stream').addEventListener('click', async () => {
   if (state.busy || state.refreshing || isRunning(state.activeStream) || !state.connected) return;

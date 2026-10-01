@@ -16,6 +16,7 @@ Sentry maintains independent state for each sensor, detects sustained proximity,
 - **Live simulated sessions:** select, start, and stop finite stream profiles from the dashboard, with ordered persistence, explicit completion/failure states, and recovery of interrupted session history.
 - **Session review:** persistent history, event filters, playback controls, distance charts, and complete-session CSV export.
 - **Trial import:** validate an LW20 event CSV and its complete monitor configuration, save source labels and trial notes, and reopen the recording in the dashboard.
+- **Saved trial reports:** compare imported alert starts with independently supplied target-present intervals and retain the reference labels, results, and content hashes.
 - **Automated checks:** C++ state-transition and adapter checks, CLI tests, and HTTP/service integration tests.
 
 ## Quick start
@@ -69,6 +70,10 @@ make dashboard
 Choose a fresh CSV filename if that path already exists. In the dashboard's **Import a recorded session** form, enter a title, select **Simulated input**, choose `build/lw20-trial-001.csv` and `data/lw20_mock.conf`, add optional notes, and import. The saved session should contain eleven events, including one alert start, recovery, clearance, and missing readings. Reopen it from session history, use playback and filters, or export the CSV.
 
 For a recording made with `lw20_live`, choose its CSV and the exact complete `.conf` used during that run, such as `data/lw20_live.conf`. Select **Physical device trial (user declared)** only for data collected from a physical device. This label and the supplied configuration are user declarations; importing a file does not verify its origin or establish sensor performance. Imports currently support the single sensor ID `lw20`. The dashboard reads saved events and does not generate new detections from them.
+
+Once an imported recording is selected, its trial evaluation panel accepts an independent reference CSV with `start_ms,end_ms` target-present intervals. For the bundled mock above, choose `data/lw20_mock_truth.csv`: the saved report should show one matched interval, zero missed intervals, zero unmatched alert starts, and a 200 ms delay. Reports can be reopened and downloaded as JSON alongside their exact reference labels and hashes.
+
+Reference times must share the recording's elapsed-millisecond clock and stay within its last saved event time. This report matches new alert starts to supplied intervals; an alert already active when an interval begins is not counted as a new detection. Results depend on the labels and do not establish physical accuracy. See the [report contract](docs/REFERENCE.md#saved-dashboard-reports) for limits and interpretation.
 
 ### Streaming simulation
 

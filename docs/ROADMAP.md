@@ -12,6 +12,7 @@ Sentry currently provides a local simulation platform for distance-based monitor
 - A POSIX LW20/C serial trial runner that sends the documented query, timestamps replies with a monotonic clock, retries a disconnected port, and saves standalone CSV history; verified with a pseudo-terminal only.
 - A ground-truth report that matches alert starts to labeled intervals in session milliseconds.
 - Validated LW20 CSV import into dashboard history, with supplied monitor configuration, source labels, notes, and content hashes.
+- Saved dashboard evaluations of imported LW20 recordings against independent target-present intervals, with reference labels, report history, and JSON download.
 - Replay and streaming CSV event export, including refusal to overwrite existing logs and failure reporting for streaming log creation and output.
 - Service-owned streaming sessions with start/stop controls, ordered incremental persistence, completion/failure states, and interrupted-session recovery.
 - A local Python API, SQLite session history, live simulated events, and browser playback with distance charts and event filters.
