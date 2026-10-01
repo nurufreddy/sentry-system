@@ -383,7 +383,7 @@ class TrialServerTests(unittest.TestCase):
         self.assertEqual(status, 201, saved)
         for payload in [
             {}, {"truth_csv": None}, {**body, "extra": 1},
-            {"truth_csv": "start_ms,end_ms\n1200,3100\n"},
+            {"truth_csv": "start_ms,end_ms\n1200,86400001\n"},
             {"truth_csv": "start_ms,end_ms\n1200,1700\n1600,1800\n"},
             {"truth_csv": "start_ms,end_ms\n1200,1700"},
             '{"truth_csv":"start_ms,end_ms\\n","truth_csv":"start_ms,end_ms\\n"}',

@@ -52,10 +52,12 @@ After connecting the sensor through a compatible USB serial adapter, identify it
 
 ```bash
 make build/lw20_live
-./build/lw20_live --port /dev/cu.usbserial-XXXX --config data/lw20_live.conf --duration-ms 60000 --events build/lw20-trial-001.csv
+./build/lw20_live --port /dev/cu.usbserial-XXXX --config data/lw20_live.conf --duration-ms 60000 --events build/lw20-trial-001.csv --truth build/lw20-trial-001-truth.csv
 ```
 
-Replace `/dev/cu.usbserial-XXXX` with the actual device path and choose a fresh CSV filename for each trial. The sample configuration accepts 0.2–100 m numeric readings and sets a 5 m monitoring zone; these are software settings, not measured performance. The runner sends `?LDF` every 100 ms and records events using elapsed monotonic milliseconds. It retries a disconnected port at the same path. A valid reply may produce `OUTSIDE` or `CHECKING`; sustained nearby replies can start an alert; no replies for the configured timeout produce `SENSOR_MISSING`. Press Ctrl+C to end early. The CSV is standalone and is not automatically added to dashboard history. See the [reference](docs/REFERENCE.md) for serial behavior and limits.
+Replace `/dev/cu.usbserial-XXXX` with the actual device path and choose fresh CSV filenames for each trial. The sample configuration accepts 0.2–100 m numeric readings and sets a 5 m monitoring zone; these are software settings, not measured performance. The runner sends `?LDF` every 100 ms and records events using elapsed monotonic milliseconds. It retries a disconnected port at the same path.
+
+With `--truth`, type `s` and Enter when the independently observed target enters, `e` and Enter when it exits, and `q` and Enter to finish. Sensor events and reference intervals use the exact same C++ session clock. An unmatched `e` or duplicate `s` is ignored; an interval still open when the process ends is discarded. The files remain standalone: import the event CSV with the exact configuration, then evaluate it with the matching truth CSV. See the [reference](docs/REFERENCE.md) for serial behavior and limits.
 
 ### Import an LW20 recording
 
@@ -73,7 +75,7 @@ For a recording made with `lw20_live`, choose its CSV and the exact complete `.c
 
 Once an imported recording is selected, its trial evaluation panel accepts an independent reference CSV with `start_ms,end_ms` target-present intervals. For the bundled mock above, choose `data/lw20_mock_truth.csv`: the saved report should show one matched interval, zero missed intervals, zero unmatched alert starts, and a 200 ms delay. Reports can be reopened and downloaded as JSON alongside their exact reference labels and hashes.
 
-Reference times must share the recording's elapsed-millisecond clock and stay within its last saved event time. This report matches new alert starts to supplied intervals; an alert already active when an interval begins is not counted as a new detection. Results depend on the labels and do not establish physical accuracy. See the [report contract](docs/REFERENCE.md#saved-dashboard-reports) for limits and interpretation.
+Reference times must share the recording's elapsed-millisecond clock. They may extend past its last event because an event log does not encode the recorder's stop time. This report matches new alert starts to supplied intervals; an alert already active when an interval begins is not counted as a new detection. Results depend on the labels and do not establish physical accuracy. See the [report contract](docs/REFERENCE.md#saved-dashboard-reports) for limits and interpretation.
 
 ### Streaming simulation
 

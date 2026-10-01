@@ -10,6 +10,7 @@ Sentry currently provides a local simulation platform for distance-based monitor
 - A validated profile format with selectable two-sensor and fault/recovery streaming examples.
 - An LW20/C ASCII reply mock with fragmented/corrupt input, simulated disconnects, lost-signal normalization, and a virtual one-minute continuity check.
 - A POSIX LW20/C serial trial runner that sends the documented query, timestamps replies with a monotonic clock, retries a disconnected port, and saves standalone CSV history; verified with a pseudo-terminal only.
+- Operator target-interval labeling in the live runner, producing a separate reference CSV on the same monotonic session clock for later evaluation.
 - A ground-truth report that matches alert starts to labeled intervals in session milliseconds.
 - Validated LW20 CSV import into dashboard history, with supplied monitor configuration, source labels, notes, and content hashes.
 - Saved dashboard evaluations of imported LW20 recordings against independent target-present intervals, with reference labels, report history, and JSON download.

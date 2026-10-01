@@ -31,7 +31,7 @@ def _timestamp(value):
     return int(significant)
 
 
-def _truth(text, duration_ms):
+def _truth(text):
     if not isinstance(text, str):
         raise ValueError("truth_csv must be text")
     try:
@@ -55,8 +55,6 @@ def _truth(text, duration_ms):
             start, end = (_timestamp(value) for value in row)
             if end <= start or (intervals and start < intervals[-1][1]):
                 raise ValueError("Truth intervals must be positive, ordered, and nonoverlapping")
-            if end > duration_ms:
-                raise ValueError("Truth intervals must stay within the saved session duration")
             intervals.append((start, end))
     except csv.Error as error:
         raise ValueError("Malformed truth CSV") from error
@@ -88,7 +86,7 @@ def evaluate_trial(body, run):
     duration_ms = run.get("duration_ms")
     if type(duration_ms) is not int or not 0 <= duration_ms <= MAX_TIMESTAMP_MS:
         raise ValueError("Saved session duration must be integer milliseconds within 24 hours")
-    encoded, intervals = _truth(body["truth_csv"], duration_ms)
+    encoded, intervals = _truth(body["truth_csv"])
     selected = [(event["timestamp_ms"], event["sensor_id"], event["event"]) for event in events]
     return {
         "sensor_id": "lw20", "algorithm": ALGORITHM,

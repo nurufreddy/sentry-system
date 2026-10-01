@@ -52,7 +52,7 @@ function renderControls() {
     : !state.connected ? 'Waiting for the local service…'
     : unavailable || state.stopping ? 'Wait for the current operation to finish.'
     : reportLimit ? 'This recording has reached its limit of 20 immutable reports.'
-    : `Reference times must be between 0 and ${state.run.duration_ms.toLocaleString()} ms. Comparison uses the complete recording, regardless of playback position.`;
+    : `Reference times use the recording's session clock and may extend past its last event at ${state.run.duration_ms.toLocaleString()} ms. Comparison uses the complete recording, regardless of playback position.`;
   $('stop-stream').disabled = !active || stopping || !state.connected;
   $('stop-stream').textContent = stopping ? 'Stopping…' : 'Stop simulation';
   $('open-stream').hidden = !active || state.activeStream.id === state.run?.id;

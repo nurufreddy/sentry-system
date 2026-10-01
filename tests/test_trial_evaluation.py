@@ -139,8 +139,11 @@ class TrialEvaluationTests(unittest.TestCase):
     def test_interval_and_session_time_bounds(self):
         report = evaluate_trial({"truth_csv": HEADER + "0,3000\n"}, self.run_record())
         self.assertEqual(report["intervals"], [{"start_ms": 0, "end_ms": 3000}])
-        for truth in (HEADER + "0,3001\n", HEADER + "3000,3001\n",
-                      HEADER + "0,86400001\n", HEADER + "0," + "9" * 5000 + "\n"):
+        # Event logs end at the last emitted event, not necessarily when the
+        # recorder stopped. Same-clock labels can therefore end later.
+        later = evaluate_trial({"truth_csv": HEADER + "3000,3001\n"}, self.run_record())
+        self.assertEqual(later["intervals"], [{"start_ms": 3000, "end_ms": 3001}])
+        for truth in (HEADER + "0,86400001\n", HEADER + "0," + "9" * 5000 + "\n"):
             with self.subTest(truth=truth[:80]), self.assertRaises(ValueError):
                 evaluate_trial({"truth_csv": truth}, self.run_record())
         report = evaluate_trial({"truth_csv": HEADER + "86399999,86400000\n"},
