@@ -7,7 +7,7 @@ const state = {scenarios: [], streamProfiles: [], selectedProfile: 'two-sensor',
   streamActionError: '', streamPollError: '', importing: false, lastRender: 0, loadingRun: false,
   trialReports: [], reportRunId: null, selectedReportId: null, reportLoadVersion: 0,
   reportsLoading: false, reportsLoaded: false, evaluating: false};
-const colors = ['#ff6b12', '#356fe6', '#9c58d2', '#c87806'];
+const colors = ['#013220', '#356fe6', '#7f5bb3', '#b96a08'];
 const escapeHtml = (value) => String(value).replace(/[&<>"']/g, (char) => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[char]));
 const seconds = (ms) => (ms / 1000).toFixed(2) + ' s';
 const distance = (value) => value == null ? '—' : value >= 1000 ? (value / 1000).toFixed(2) + ' km' : value.toFixed(2) + ' m';
@@ -193,7 +193,7 @@ function renderChart() {
   let svg = `<svg viewBox="0 0 ${width} ${height}" role="img" aria-label="Sensor distance versus session time"><title>Recorded distance samples by sensor</title><desc>Samples are shown up to the playback position. Dashed lines mark configured boundaries. Lines break at invalid samples and each sensor's maximum sample gap.</desc>`;
   if (sharedZone) {
     const zoneY = y(zones.keys().next().value);
-    svg += `<rect x="${left}" y="${zoneY}" width="${innerWidth}" height="${top + innerHeight - zoneY}" fill="#ff6b120b"/>`;
+    svg += `<rect x="${left}" y="${zoneY}" width="${innerWidth}" height="${top + innerHeight - zoneY}" fill="#0132200b"/>`;
   }
   for (let index = 0; index <= 4; index++) {
     const value = maxDistance * (index / 4);
@@ -429,7 +429,7 @@ async function pollStreams() {
     }
     if (version !== state.liveVersion) return;
     state.connected = true;
-    $('connection').textContent = state.engineReady ? '● Engine connected' : 'Engine missing';
+    $('connection').textContent = state.engineReady ? 'Engine connected' : 'Engine missing';
     $('connection').className = 'connection ' + (state.engineReady ? 'ready' : 'offline');
     state.activeStream = active.run;
     if (active.run) rememberRun(active.run);
@@ -447,7 +447,7 @@ async function pollStreams() {
   } catch (reason) {
     if (version === state.liveVersion) {
       state.connected = false;
-      $('connection').textContent = '● Service unavailable';
+      $('connection').textContent = 'Service unavailable';
       $('connection').className = 'connection offline';
       streamError('Live updates are unavailable. Showing the last saved state; retrying automatically. You can also refresh. ' + reason.message, 'poll');
     }
@@ -476,7 +476,7 @@ async function refresh() {
     state.activeStream = active.run;
     if (active.run) rememberRun(active.run);
     streamError(); streamError('', 'poll');
-    $('connection').textContent = health.status === 'ready' ? '● Engine connected' : 'Engine missing';
+    $('connection').textContent = health.status === 'ready' ? 'Engine connected' : 'Engine missing';
     $('connection').className = 'connection ' + (health.status === 'ready' ? 'ready' : 'offline');
     renderScenarios(); renderStreamProfiles(); renderSessions();
     if (health.status !== 'ready') error('Build the C++ engine with make, then refresh.');
@@ -487,7 +487,7 @@ async function refresh() {
     } else if (selection === state.loadVersion) await loadRun(state.run.id);
   } catch (reason) {
     state.connected = false;
-    $('connection').textContent = '● Service unavailable';
+    $('connection').textContent = 'Service unavailable';
     $('connection').className = 'connection offline';
     $('run').disabled = true;
     error('Could not connect to the local service. Start make dashboard and refresh. ' + reason.message);

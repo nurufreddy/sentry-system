@@ -9,7 +9,7 @@
 <body>
   <aside class="sidebar">
     <a class="brand" href="/" aria-label="Sentry home"><span class="brand-symbol">S</span><span>SENTRY<small>MONITORING SYSTEM</small></span></a>
-    <div class="workspace"><span class="workspace-icon">⌘</span><div>Local workspace<small>Development environment</small></div><span class="status-dot"></span></div>
+    <div class="workspace"><span class="workspace-icon">⌘</span><div>Local workspace<small>Development environment</small></div></div>
     <p class="nav-label">WORKSPACE</p>
     <nav><a class="nav-link current" href="#overview"><span>◫</span> Overview <span class="nav-number">01</span></a><a class="nav-link" href="#event-history"><span>≡</span> Event history <span class="nav-number">02</span></a></nav>
     <div class="sidebar-section"><p class="nav-label">SAVED SESSIONS <span id="session-count">0</span></p><div id="sessions" class="sessions"><p class="muted">No sessions yet.</p></div></div>
@@ -18,7 +18,7 @@
   <main id="overview">
     <header class="topbar"><div class="breadcrumb">Workspace <span>/</span> <strong>Overview</strong></div><div class="topbar-right"><span id="connection" class="connection">Connecting</span><button id="refresh" class="icon-button" aria-label="Refresh dashboard">↻</button></div></header>
     <div class="page">
-      <div class="page-heading"><div><p class="eyebrow">SENSOR OPERATIONS</p><h1>Monitoring console<span>.</span></h1><p class="subtitle">Run simulations and review recorded sensor trials.</p></div><span class="simulation-badge"><span class="status-dot"></span><span id="simulation-label">SIMULATION</span></span></div>
+      <div class="page-heading"><div><p class="eyebrow">SENSOR OPERATIONS</p><h1>Monitoring console</h1><p class="subtitle">Run simulations and review recorded sensor trials.</p></div><span class="simulation-badge"><span id="simulation-label">SIMULATION</span></span></div>
       <div id="error" class="error-banner" role="alert" hidden></div>
       <div class="metrics" aria-label="Session summary">
         <article class="metric"><span class="metric-title">Known sensors <span>◈</span></span><strong id="metric-sensors">—</strong><span class="metric-foot">Expected or observed by this time</span></article>
@@ -117,7 +117,7 @@
         <p id="event-window" class="render-window" hidden></p>
         <div class="table-scroll"><table><thead><tr><th scope="col">SESSION TIME</th><th scope="col">SENSOR</th><th scope="col">EVENT</th><th scope="col">DISTANCE</th><th scope="col">ALERT</th><th scope="col">DETAILS</th></tr></thead><tbody id="events"><tr><td colspan="6" class="empty-table">Run a simulation or import a recording to see its event history.</td></tr></tbody></table></div>
       </section>
-      <footer><span><span class="status-dot"></span> Local processing · Session history stored on this computer</span><span>C++ ENGINE <span class="footer-divider">/</span> PYTHON SERVICE</span></footer>
+      <footer><span>Local processing · Session history stored on this computer</span><span>C++ ENGINE <span class="footer-divider">/</span> PYTHON SERVICE</span></footer>
     </div>
   </main>
 </body>
