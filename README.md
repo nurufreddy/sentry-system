@@ -57,6 +57,8 @@ python3 python/lw20_capture.py --port /dev/cu.usbserial-XXXX --trial-id bench-00
 
 Replace `/dev/cu.usbserial-XXXX` with the actual device path and choose a new trial ID for each run. The launcher creates `build/trials/bench-001/` with the exact configuration copy, event CSV, truth CSV, and a manifest containing timestamps, notes, outcome, and SHA-256 hashes. It refuses to overwrite an existing bundle. The sample configuration accepts 0.2–100 m numeric readings and sets a 5 m monitoring zone; these are software settings, not measured performance. The underlying runner sends `?LDF` every 100 ms and records events using elapsed monotonic milliseconds. It retries a disconnected port at the same path.
 
+Arrange the trial so that an empty zone still returns a valid distance: aim the level beam at a fixed backstop, such as a wall or board, beyond the zone and within the accepted range, and place the target on the beam line. When nothing within range reflects the beam, the sensor reports lost signal. The monitor treats that as an invalid measurement with unknown zone status, so an active alert remains active until a valid outside reading arrives.
+
 Type `s` and Enter when the independently observed target enters, `e` and Enter when it exits, and `q` and Enter to finish. Sensor events and reference intervals use the exact same C++ session clock. An unmatched `e` or duplicate `s` is ignored; an interval still open when the process ends is discarded. Import the bundle's `events.csv` with its `monitor.conf`, then evaluate it with `truth.csv`. The lower-level `build/lw20_live` command remains available for direct use; see the [reference](docs/REFERENCE.md) for serial behavior and limits.
 
 ### Import an LW20 recording
@@ -130,4 +132,4 @@ The HTTP service binds to loopback and has no user authentication or production 
 
 - [Architecture](docs/ARCHITECTURE.md): components, data flow, and system boundaries.
 - [Reference](docs/REFERENCE.md): CLI, replay format, configuration, adapter contracts, event schema, and local API.
-- [Roadmap](docs/ROADMAP.md): planned work and completion criteria.
+- [Roadmap](docs/ROADMAP.md): direction, planned work, and completion criteria.
